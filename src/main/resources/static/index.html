@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VideoDown</title>
+    <link rel="stylesheet" href="/styles.css?v=20260625-videodown">
+</head>
+<body>
+<div class="shell">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-title">VideoDown</div>
+            <div class="brand-subtitle">本地视频工具</div>
+        </div>
+        <nav class="nav">
+            <button class="nav-item active" data-view="download"><span>↓</span><b>视频下载</b></button>
+            <button class="nav-item" data-view="convert"><span>↻</span><b>视频转换</b></button>
+        </nav>
+    </aside>
+
+    <main class="main">
+        <header class="toolbar">
+            <div class="toolbar-left toolbar-group" data-toolbar-view="download">
+                <button class="primary" id="openPaste"><span>+</span> 粘贴链接</button>
+                <button class="icon-button" id="refreshTasks" title="刷新任务">↻</button>
+                <button class="icon-button" id="openSettings" title="设置">⚙</button>
+            </div>
+            <div class="toolbar-left toolbar-group hidden" data-toolbar-view="convert">
+                <div class="add-menu">
+                    <button class="primary" id="openConvertAdd"><span>+</span> 添加文件</button>
+                    <button class="primary split" id="toggleConvertAdd" title="更多添加方式">⌄</button>
+                    <div class="add-dropdown hidden" id="convertAddMenu">
+                        <button id="pickConvertFiles">添加文件</button>
+                        <button id="pickConvertFolder">添加文件夹</button>
+                    </div>
+                </div>
+                <button class="secondary start-button" id="startConversions">▷ 全部开始 <span id="conversionStartCount">0</span></button>
+                <label class="format-label">输入格式</label>
+                <select class="format-select" id="convertInputFormat">
+                    <option value="all">全部视频</option>
+                    <option value="mp4">MP4</option>
+                    <option value="mkv">MKV</option>
+                    <option value="mov">MOV</option>
+                    <option value="webm">WEBM</option>
+                    <option value="avi">AVI</option>
+                    <option value="flv">FLV</option>
+                    <option value="wmv">WMV</option>
+                    <option value="m4v">M4V</option>
+                </select>
+                <label class="format-label">输出格式</label>
+                <select class="format-select" id="convertOutputFormat">
+                    <option value="mp4">MP4</option>
+                    <option value="mkv" selected>MKV</option>
+                    <option value="mov">MOV</option>
+                    <option value="webm">WEBM</option>
+                    <option value="avi">AVI</option>
+                    <option value="flv">FLV</option>
+                    <option value="wmv">WMV</option>
+                    <option value="m4v">M4V</option>
+                    <option value="mp3">MP3</option>
+                </select>
+            </div>
+            <div class="toolbar-right toolbar-group" data-toolbar-view="download">
+                <label class="save-label">保存到:</label>
+                <button class="save-button" id="chooseDir" title="选择保存目录">
+                    <span id="saveButtonName">默认目录</span>
+                    <small id="saveButtonSpace">正在读取容量...</small>
+                </button>
+                <div class="search">
+                    <span>⌕</span>
+                    <input id="searchInput" placeholder="搜索" title="按回车搜索视频名、链接、平台或路径">
+                </div>
+            </div>
+            <div class="toolbar-right toolbar-group hidden" data-toolbar-view="convert">
+                <button class="icon-button" id="refreshConversions" title="刷新转换任务">↻</button>
+                <button class="icon-button" id="openSettingsFromConvert" title="设置">⚙</button>
+            </div>
+        </header>
+
+        <section class="status-strip" id="systemStatus">正在检查 yt-dlp 和 ffmpeg...</section>
+
+        <section class="content view-panel" id="downloadView">
+            <section class="platform-strip">
+                <div class="platform-summary">
+                    <div>
+                        <h1>视频下载</h1>
+                        <p>支持主流视频与音频平台，粘贴链接即可入队下载。</p>
+                    </div>
+                    <button class="secondary compact" id="togglePlatforms" aria-expanded="false">全部平台</button>
+                </div>
+                <div class="platform-chips" id="platformGrid"></div>
+            </section>
+
+            <section class="tasks-section">
+                <div class="task-switcher">
+                    <button class="icon-button flat" id="refreshTasksInline" title="刷新">↻</button>
+                <button class="status-tab active" data-status-tab="in_progress">进行中 <span data-tab-count>0</span></button>
+                <button class="status-tab" data-status-tab="completed">完成 <span data-tab-count>0</span></button>
+                <button class="status-tab" data-status-tab="failed">失败 <span data-tab-count>0</span></button>
+                <label class="select-all"><input id="selectAllTasks" type="checkbox"> 全选</label>
+                <button class="secondary compact danger-text" id="bulkDelete">删除</button>
+            </div>
+                <div class="section-head">
+                    <h2>下载任务</h2>
+                    <span id="taskCount">0 条</span>
+                </div>
+                <div class="task-list" id="taskList"></div>
+                <div class="pagination">
+                    <label>
+                        每页
+                        <select id="pageSizeSelect">
+                            <option value="20">20</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </label>
+                    <button class="secondary compact" id="prevPage">上一页</button>
+                    <div class="page-jump">
+                        <input id="pageJump" type="number" min="1" value="1">
+                        <span id="pageTotal">/ 1</span>
+                    </div>
+                    <button class="secondary compact" id="nextPage">下一页</button>
+                    <span id="pageSummary">共 0 条</span>
+                </div>
+            </section>
+            <aside class="task-detail hidden" id="taskDetail"></aside>
+        </section>
+
+        <section class="convert-view view-panel hidden" id="convertView">
+            <section class="convert-list-panel">
+                <div class="convert-empty" id="convertEmpty">
+                    <div class="empty-plus">+</div>
+                    <h2>暂无转换任务</h2>
+                    <p>添加视频文件或文件夹开始转换</p>
+                    <button class="primary" id="emptyPickConvertFiles"><span>+</span> 添加文件</button>
+                </div>
+                <div class="conversion-list" id="conversionList"></div>
+            </section>
+        </section>
+    </main>
+</div>
+
+<div class="modal hidden" id="pasteModal">
+    <div class="modal-panel download-panel">
+        <div class="modal-head">
+            <div class="url-pill" id="urlPill">等待链接</div>
+            <button class="ghost" data-close="pasteModal">×</button>
+        </div>
+        <label class="field url-entry" id="urlEntry">
+            <span>视频链接</span>
+            <textarea id="urlInput" rows="4" placeholder="粘贴 YouTube、TikTok、Instagram 等视频链接；多个链接请按行分隔"></textarea>
+        </label>
+        <div class="batch-hint hidden" id="batchHint"></div>
+        <div class="parse-state hidden" id="parseState">正在解析视频...</div>
+        <div class="probe-card hidden" id="probeCard">
+            <div class="thumb" id="probeThumb">预览</div>
+            <div>
+                <div class="probe-title" id="probeTitle">未解析</div>
+                <div class="probe-meta" id="probeMeta">平台</div>
+            </div>
+        </div>
+        <div class="download-options">
+            <label class="field">
+                <span>视频质量</span>
+                <select id="resolutionSelect">
+                    <option value="best">最高画质</option>
+                </select>
+            </label>
+            <label class="field">
+                <span>转码</span>
+                <select id="transcodeSelect">
+                    <option value="none">不转码</option>
+                    <optgroup label="视频格式">
+                        <option value="mp4">MP4</option>
+                        <option value="webm">WebM</option>
+                    </optgroup>
+                    <optgroup label="音频格式">
+                        <option value="mp3">MP3</option>
+                    </optgroup>
+                </select>
+            </label>
+            <label class="field">
+                <span>保存到</span>
+                <button class="select-button save-select" id="chooseDirFromModal" title="选择保存目录">
+                    <span id="downloadSaveName">默认目录</span>
+                    <small id="downloadSaveSpace">容量读取中...</small>
+                </button>
+                <input id="downloadDirInput" type="hidden">
+            </label>
+        </div>
+        <label class="check gpu-check">
+            <input id="gpuAcceleration" type="checkbox">
+            <span>转码时尝试使用 GPU 加速</span>
+        </label>
+        <label class="check">
+            <input id="downloadThumbnail" type="checkbox">
+            <span>下载视频封面，并为视频与封面创建同名文件夹</span>
+        </label>
+        <div class="modal-actions">
+            <button class="secondary" id="probeBtn">解析链接</button>
+            <button class="secondary" data-close="pasteModal">取消</button>
+            <button class="primary" id="startDownload">开始下载</button>
+        </div>
+        <div class="hint" id="pasteHint"></div>
+    </div>
+</div>
+
+<div class="modal hidden" id="settingsModal">
+    <div class="modal-panel">
+        <div class="modal-head">
+            <h3>设置</h3>
+            <button class="ghost" data-close="settingsModal">×</button>
+        </div>
+        <label class="field">
+            <span>默认保存目录</span>
+            <div class="inline-field">
+                <input id="settingsDir" readonly title="点击选择保存目录">
+                <button class="secondary" id="chooseSettingsDir">选择</button>
+            </div>
+        </label>
+        <div class="form-row">
+            <label class="field">
+                <span>默认分辨率</span>
+                <select id="settingsResolution">
+                    <option value="best">最高画质</option>
+                    <option value="2160p">2160p</option>
+                    <option value="1440p">1440p</option>
+                    <option value="1080p">1080p</option>
+                    <option value="720p">720p</option>
+                </select>
+            </label>
+            <label class="field">
+                <span>并发数</span>
+                <input id="settingsConcurrency" type="number" min="1" max="3">
+            </label>
+        </div>
+        <label class="check">
+            <input id="settingsNoPlaylist" type="checkbox">
+            <span>默认只下载单个视频，不自动下载播放列表</span>
+        </label>
+        <label class="check">
+            <input id="settingsDownloadThumbnail" type="checkbox">
+            <span>默认下载视频封面，并为视频与封面创建同名文件夹</span>
+        </label>
+        <div class="modal-actions">
+            <button class="primary" id="saveSettings">保存设置</button>
+        </div>
+        <div class="hint" id="settingsHint"></div>
+    </div>
+</div>
+
+<div class="modal hidden" id="deleteModal">
+    <div class="modal-panel">
+        <div class="modal-head">
+            <h3>删除任务</h3>
+            <button class="ghost" data-close="deleteModal">×</button>
+        </div>
+        <p class="delete-title" id="deleteTitle"></p>
+        <p class="record-path" id="deletePath"></p>
+        <label class="check">
+            <input id="deleteFileCheck" type="checkbox">
+            <span>同时删除本地视频文件</span>
+        </label>
+        <div class="modal-actions">
+            <button class="secondary" data-close="deleteModal">取消</button>
+            <button class="primary danger-button" id="confirmDelete">删除</button>
+        </div>
+        <div class="hint" id="deleteHint"></div>
+    </div>
+</div>
+
+<div class="modal hidden" id="directoryModal">
+    <div class="modal-panel directory-panel">
+        <div class="modal-head">
+            <h3>选择保存位置</h3>
+            <button class="ghost" data-close="directoryModal">×</button>
+        </div>
+        <div class="directory-layout">
+            <aside class="quick-paths" id="quickPaths"></aside>
+            <section class="directory-browser">
+                <div class="path-bar">
+                    <input id="directoryPathInput">
+                    <button class="secondary compact" id="directoryGo">打开</button>
+                    <button class="secondary compact" id="directoryUp">上一级</button>
+                </div>
+                <div class="folder-create">
+                    <input id="newFolderName" placeholder="新建文件夹">
+                    <button class="secondary compact" id="createFolder">新建</button>
+                </div>
+                <div class="file-list" id="directoryList"></div>
+            </section>
+        </div>
+        <div class="modal-actions">
+            <button class="secondary" data-close="directoryModal">取消</button>
+            <button class="primary" id="confirmDirectory">选择此目录</button>
+        </div>
+        <div class="hint" id="directoryHint"></div>
+    </div>
+</div>
+
+<div class="modal hidden" id="logModal">
+    <div class="modal-panel wide">
+        <div class="modal-head">
+            <h3>任务日志</h3>
+            <button class="ghost" data-close="logModal">×</button>
+        </div>
+        <pre class="log-box" id="logBox"></pre>
+    </div>
+</div>
+
+<div class="modal hidden" id="conversionDeleteModal">
+    <div class="modal-panel">
+        <div class="modal-head">
+            <h3>删除转换任务</h3>
+            <button class="ghost" data-close="conversionDeleteModal">×</button>
+        </div>
+        <p class="delete-title" id="conversionDeleteTitle"></p>
+        <p class="record-path" id="conversionDeletePath"></p>
+        <label class="check">
+            <input id="deleteConvertedFileCheck" type="checkbox">
+            <span>同时删除转换后的视频文件</span>
+        </label>
+        <div class="modal-actions">
+            <button class="secondary" data-close="conversionDeleteModal">取消</button>
+            <button class="primary danger-button" id="confirmConversionDelete">删除</button>
+        </div>
+        <div class="hint" id="conversionDeleteHint"></div>
+    </div>
+</div>
+
+<script src="/app.js?v=20260625-videodown"></script>
+</body>
+</html>

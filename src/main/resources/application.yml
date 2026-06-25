@@ -1,0 +1,23 @@
+server:
+  port: 18080
+  address: 127.0.0.1
+
+spring:
+  datasource:
+    url: jdbc:h2:file:./data/videodown;AUTO_SERVER=TRUE;MODE=LEGACY;DATABASE_TO_UPPER=false
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: false
+  jackson:
+    default-property-inclusion: non_null
+
+app:
+  default-download-dir: downloads
+  max-concurrency-limit: 3
+  yt-dlp-command: yt-dlp
+  ffmpeg-command: ffmpeg
+  ffprobe-command: ffprobe
+  js-runtime: E:/WorkSoft/nvm/nodejs/node.exe

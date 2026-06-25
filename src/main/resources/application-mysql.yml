@@ -1,0 +1,20 @@
+server:
+  port: 18080
+  address: 127.0.0.1
+
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/videodown?useUnicode=true&characterEncoding=utf8&useSSL=false
+    driver-class-name: com.mysql.jdbc.Driver
+    username: root
+    password: 123456
+  jackson:
+    default-property-inclusion: non_null
+
+app:
+  default-download-dir: downloads
+  max-concurrency-limit: 3
+  yt-dlp-command: yt-dlp
+  ffmpeg-command: ffmpeg
+  ffprobe-command: ffprobe
+  js-runtime: E:/WorkSoft/nvm/nodejs/node.exe

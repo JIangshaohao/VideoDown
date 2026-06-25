@@ -1,0 +1,10 @@
+**/Thumbs.db
+.idea
+**/*.iml
+target
+**/rebel.xml
+downloads/
+data/
+*.log
+*.tmp
+.DS_Store

@@ -1,0 +1,913 @@
+package com.videodown.service;
+
+import com.videodown.model.AppSettings;
+import com.videodown.model.DownloadListResponse;
+import com.videodown.model.DownloadRequest;
+import com.videodown.model.DownloadTask;
+import com.videodown.model.VideoRecord;
+import com.videodown.repo.AppRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import javax.annotation.PostConstruct;
+import javax.annotation.PreDestroy;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+@Service
+public class DownloadService {
+    private final AppRepository repository;
+    private final SettingsService settingsService;
+    private final PlatformService platformService;
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final Queue<String> pending = new ConcurrentLinkedQueue<String>();
+    private final Map<String, Process> processes = new ConcurrentHashMap<String, Process>();
+    private final Map<String, CopyOnWriteArrayList<SseEmitter>> emitters = new ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>>();
+    private final Map<String, Long> lastProgressWriteAt = new ConcurrentHashMap<String, Long>();
+    private final Map<String, Double> lastProgressValue = new ConcurrentHashMap<String, Double>();
+    private final Map<String, Integer> detectedHeights = new ConcurrentHashMap<String, Integer>();
+    private final Object schedulerLock = new Object();
+    private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%.*?(?: at\\s+(.+?))?(?: ETA\\s+([^\\s]+))?$");
+    private int activeCount = 0;
+
+    @Value("${app.yt-dlp-command:yt-dlp}")
+    private String ytDlpCommand;
+
+    @Value("${app.js-runtime:node}")
+    private String jsRuntime;
+
+    @Value("${app.ffprobe-command:ffprobe}")
+    private String ffprobeCommand;
+
+    public DownloadService(AppRepository repository, SettingsService settingsService, PlatformService platformService) {
+        this.repository = repository;
+        this.settingsService = settingsService;
+        this.platformService = platformService;
+    }
+
+    @PostConstruct
+    public void init() {
+        for (DownloadTask task : repository.listQueuedTasks()) {
+            pending.add(task.getId());
+        }
+        schedule();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        for (Process process : processes.values()) {
+            process.destroyForcibly();
+        }
+        executor.shutdownNow();
+    }
+
+    public DownloadTask create(DownloadRequest request) {
+        if (request.getUrl() == null || request.getUrl().trim().isEmpty()) {
+            throw new IllegalArgumentException("URL 不能为空");
+        }
+        AppSettings settings = settingsService.getSettings();
+        String saveDir = textOr(request.getSaveDir(), settings.getDownloadDir());
+        String platform = textOr(request.getPlatform(), platformService.fromUrl(request.getUrl()));
+        String title = textOr(request.getTitle(), "待解析标题");
+        String uploader = textOr(request.getUploader(), null);
+        String resolution = textOr(request.getResolution(), settings.getDefaultResolution());
+        String transcodeFormat = normalizeTranscode(request.getTranscodeFormat());
+
+        DownloadTask task = new DownloadTask();
+        task.setId(UUID.randomUUID().toString());
+        task.setUrl(request.getUrl().trim());
+        task.setPlatform(platformService.normalize(platform));
+        task.setTitle(title);
+        task.setUploader(uploader);
+        task.setSelectedResolution(resolution);
+        task.setStatus("queued");
+        task.setProgressPercent(0);
+        task.setSpeed("-");
+        task.setEta("-");
+        task.setSaveDir(saveDir);
+        task.setSubtitleLanguage(normalizeSubtitle(request.getSubtitleLanguage()));
+        task.setTranscodeFormat(transcodeFormat);
+        task.setGpuAcceleration(request.isGpuAcceleration());
+        task.setDownloadThumbnail(request.isDownloadThumbnail());
+        task.setDurationSeconds(request.getDurationSeconds());
+        task.setLog("");
+        task.setCreatedAt(Instant.now());
+        repository.insertTask(task);
+        pending.add(task.getId());
+        emit(task);
+        schedule();
+        return task;
+    }
+
+    public List<DownloadTask> list() {
+        return hydrateFileInfo(repository.listTasks());
+    }
+
+    public DownloadListResponse list(String statusGroup, String query, Integer page, Integer pageSize) {
+        int normalizedPageSize = pageSize == null ? 20 : Math.max(1, Math.min(100, pageSize.intValue()));
+        int normalizedPage = page == null ? 1 : Math.max(1, page.intValue());
+        String group = normalizeStatusGroup(statusGroup);
+        long total = repository.countTasks(group, query);
+        int totalPages = total <= 0 ? 1 : (int) Math.ceil(total / (double) normalizedPageSize);
+        if (normalizedPage > totalPages) {
+            normalizedPage = totalPages;
+        }
+
+        DownloadListResponse response = new DownloadListResponse();
+        response.setItems(hydrateFileInfo(repository.listTasks(group, query, normalizedPage, normalizedPageSize)));
+        response.setTotal(total);
+        response.setPage(normalizedPage);
+        response.setPageSize(normalizedPageSize);
+        response.setTotalPages(totalPages);
+        response.setCounts(repository.countTaskGroups(query));
+        return response;
+    }
+
+    public DownloadTask cancel(String id) {
+        DownloadTask task = repository.findTask(id);
+        if (task == null) {
+            throw new IllegalArgumentException("任务不存在");
+        }
+        Process process = processes.get(id);
+        if (process != null) {
+            process.destroyForcibly();
+        }
+        if ("queued".equals(task.getStatus()) || "running".equals(task.getStatus())) {
+            task.setStatus("canceled");
+            task.setFinishedAt(Instant.now());
+            appendLog(task, "用户取消任务");
+            repository.updateTask(task);
+            emit(task);
+        }
+        return task;
+    }
+
+    public DownloadTask retry(String id) {
+        DownloadTask old = repository.findTask(id);
+        if (old == null) {
+            throw new IllegalArgumentException("任务不存在");
+        }
+        DownloadRequest request = new DownloadRequest();
+        request.setUrl(old.getUrl());
+        request.setResolution(old.getSelectedResolution());
+        request.setSaveDir(old.getSaveDir());
+        request.setPlatform(old.getPlatform());
+        request.setTitle(old.getTitle());
+        request.setUploader(old.getUploader());
+        request.setSubtitleLanguage(old.getSubtitleLanguage());
+        request.setTranscodeFormat(old.getTranscodeFormat());
+        request.setDurationSeconds(old.getDurationSeconds());
+        request.setGpuAcceleration(old.isGpuAcceleration());
+        request.setDownloadThumbnail(old.isDownloadThumbnail());
+        return create(request);
+    }
+
+    public void delete(String id, boolean deleteFile) {
+        DownloadTask task = repository.findTask(id);
+        if (task == null) {
+            throw new IllegalArgumentException("任务不存在");
+        }
+        if ("running".equals(task.getStatus()) || processes.containsKey(id)) {
+            throw new IllegalArgumentException("进行中的任务不能删除，请先取消任务");
+        }
+        pending.remove(id);
+        if (deleteFile) {
+            deleteOutputFile(task);
+        }
+        repository.deleteTask(id);
+    }
+
+    public SseEmitter events(String id) {
+        SseEmitter emitter = new SseEmitter(0L);
+        CopyOnWriteArrayList<SseEmitter> list = emitters.computeIfAbsent(id, key -> new CopyOnWriteArrayList<SseEmitter>());
+        list.add(emitter);
+        emitter.onCompletion(() -> list.remove(emitter));
+        emitter.onTimeout(() -> list.remove(emitter));
+        emitter.onError(error -> list.remove(emitter));
+        DownloadTask task = repository.findTask(id);
+        if (task != null) {
+            send(emitter, task);
+        }
+        return emitter;
+    }
+
+    public void schedule() {
+        synchronized (schedulerLock) {
+            int max = settingsService.getSettings().getMaxConcurrency();
+            while (activeCount < max) {
+                String id = pending.poll();
+                if (id == null) {
+                    break;
+                }
+                DownloadTask task = repository.findTask(id);
+                if (task == null || !"queued".equals(task.getStatus())) {
+                    continue;
+                }
+                activeCount++;
+                executor.submit(() -> {
+                    try {
+                        runTask(id);
+                    } finally {
+                        synchronized (schedulerLock) {
+                            activeCount--;
+                        }
+                        schedule();
+                    }
+                });
+            }
+        }
+    }
+
+    private void runTask(String id) {
+        DownloadTask task = repository.findTask(id);
+        if (task == null) {
+            return;
+        }
+        task.setStatus("running");
+        appendLog(task, "开始下载");
+        repository.updateTask(task);
+        emit(task);
+
+        File platformDir = new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
+        if (!platformDir.exists() && !platformDir.mkdirs()) {
+            fail(task, "无法创建保存目录: " + platformDir.getAbsolutePath());
+            return;
+        }
+
+        List<String> command = buildCommand(task, platformDir);
+        appendLog(task, "执行命令: " + printable(command));
+        repository.updateTask(task);
+        emit(task);
+
+        Process process = null;
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            builder.environment().put("PYTHONIOENCODING", "utf-8");
+            process = builder.start();
+            processes.put(task.getId(), process);
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    handleOutputLine(task, line);
+                }
+            }
+            int exitCode = process.waitFor();
+            processes.remove(task.getId());
+            if ("canceled".equals(repository.findTask(task.getId()).getStatus())) {
+                return;
+            }
+            if (exitCode == 0) {
+                task = repository.findTask(task.getId());
+                task = ensureResolutionPrefix(task);
+                hydrateFileInfo(task);
+                task.setStatus("completed");
+                task.setProgressPercent(100);
+                task.setSpeed("-");
+                task.setEta("-");
+                task.setFinishedAt(Instant.now());
+                appendLog(task, "下载完成");
+                repository.updateTask(task);
+                repository.recordCompletedVideo(task);
+                emit(task);
+            } else {
+                fail(repository.findTask(task.getId()), "yt-dlp 退出码: " + exitCode);
+            }
+        } catch (Exception e) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            fail(repository.findTask(task.getId()), e.getMessage());
+        } finally {
+            processes.remove(task.getId());
+            lastProgressWriteAt.remove(task.getId());
+            lastProgressValue.remove(task.getId());
+            detectedHeights.remove(task.getId());
+        }
+    }
+
+    private List<String> buildCommand(DownloadTask task, File platformDir) {
+        AppSettings settings = settingsService.getSettings();
+        List<String> command = new ArrayList<String>();
+        command.add(ytDlpCommand);
+        command.add("--js-runtimes");
+        command.add("node:" + jsRuntime);
+        command.add("--newline");
+        command.add("--progress");
+        command.add("--no-color");
+        command.add("--windows-filenames");
+        command.add("--merge-output-format");
+        command.add(mergeOutputFormat(task));
+        command.add("--progress-template");
+        command.add("download:PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s");
+        command.add("--print");
+        command.add("after_move:FILE:%(filepath)s");
+        command.add("--print");
+        command.add("after_move:HEIGHT:%(height)s");
+        if (task.isDownloadThumbnail()) {
+            command.add("--write-thumbnail");
+            command.add("--convert-thumbnails");
+            command.add("jpg");
+        }
+        addPostProcessing(command, task);
+        addSubtitleOptions(command, task);
+        if (settings.isNoPlaylist()) {
+            command.add("--no-playlist");
+        }
+        command.add("-f");
+        command.add(formatSelector(task.getSelectedResolution()));
+        command.add("-P");
+        command.add(platformDir.getAbsolutePath());
+        command.add("-o");
+        command.add(outputTemplate(task));
+        command.add(task.getUrl());
+        return command;
+    }
+
+    private String outputTemplate(DownloadTask task) {
+        String fileName = "%(upload_date)s - %(title)s [%(id)s].%(ext)s";
+        if (!task.isDownloadThumbnail()) {
+            return fileName;
+        }
+        return "%(upload_date)s - %(title)s [%(id)s]/" + fileName;
+    }
+
+    private String formatSelector(String resolution) {
+        if (resolution == null || resolution.trim().isEmpty() || "best".equalsIgnoreCase(resolution.trim())) {
+            return "bv*+ba[ext=m4a]/bv*+ba/b";
+        }
+        String trimmed = resolution.trim();
+        if (trimmed.startsWith("format:")) {
+            String[] parts = trimmed.split(":");
+            if (parts.length >= 3) {
+                String extension = parts[1].toLowerCase(Locale.ROOT);
+                try {
+                    int height = Integer.parseInt(parts[2]);
+                    if ("mp4".equals(extension) || "webm".equals(extension)) {
+                        String preferredAudio = "mp4".equals(extension) ? "+ba[ext=m4a]" : "+ba";
+                        return "bv*[ext=" + extension + "][height=" + height + "]" + preferredAudio + "/bv*[ext=" + extension + "][height=" + height + "]+ba/b[ext=" + extension + "][height=" + height + "]/" +
+                                "bv*[height=" + height + "]+ba/b[height=" + height + "]/" +
+                                "bv*[ext=" + extension + "][height<=" + height + "]" + preferredAudio + "/bv*[ext=" + extension + "][height<=" + height + "]+ba/b[ext=" + extension + "][height<=" + height + "]/" +
+                                "bv*[height<=" + height + "]+ba/b[height<=" + height + "]/bv*+ba/b";
+                    }
+                    return heightSelector(height);
+                } catch (NumberFormatException ignored) {
+                    return "bv*+ba[ext=m4a]/bv*+ba/b";
+                }
+            }
+        }
+        String normalized = resolution.toLowerCase(Locale.ROOT).replace("p", "").trim();
+        try {
+            int height = Integer.parseInt(normalized);
+            return heightSelector(height);
+        } catch (NumberFormatException ignored) {
+            return "bv*+ba[ext=m4a]/bv*+ba/b";
+        }
+    }
+
+    private String heightSelector(int height) {
+        return "bv*[height=" + height + "]+ba[ext=m4a]/bv*[height=" + height + "]+ba/b[height=" + height + "]/" +
+                "bv*[height<=" + height + "]+ba[ext=m4a]/bv*[height<=" + height + "]+ba/b[height<=" + height + "]/bv*+ba[ext=m4a]/bv*+ba/b";
+    }
+
+    private String mergeOutputFormat(DownloadTask task) {
+        String transcode = normalizeTranscode(task.getTranscodeFormat());
+        if ("webm".equals(transcode)) {
+            return "webm";
+        }
+        return "mp4";
+    }
+
+    private void addPostProcessing(List<String> command, DownloadTask task) {
+        String transcode = normalizeTranscode(task.getTranscodeFormat());
+        if ("mp3".equals(transcode)) {
+            command.add("-x");
+            command.add("--audio-format");
+            command.add("mp3");
+            return;
+        }
+        if ("mp4".equals(transcode) || "webm".equals(transcode)) {
+            command.add("--remux-video");
+            command.add(transcode);
+            if (task.isGpuAcceleration()) {
+                command.add("--postprocessor-args");
+                command.add("ffmpeg:-hwaccel auto");
+            }
+        }
+    }
+
+    private void addSubtitleOptions(List<String> command, DownloadTask task) {
+        String language = normalizeSubtitle(task.getSubtitleLanguage());
+        if (language == null) {
+            return;
+        }
+        command.add("--write-subs");
+        command.add("--write-auto-subs");
+        command.add("--sub-langs");
+        command.add(language);
+        command.add("--convert-subs");
+        command.add("srt");
+    }
+
+    private String normalizeTranscode(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return "none";
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if ("mp4".equals(normalized) || "webm".equals(normalized) || "mp3".equals(normalized)) {
+            return normalized;
+        }
+        return "none";
+    }
+
+    private String normalizeSubtitle(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        String normalized = value.trim();
+        if ("none".equalsIgnoreCase(normalized) || "无".equals(normalized)) {
+            return null;
+        }
+        return normalized;
+    }
+
+    private void handleOutputLine(DownloadTask task, String line) {
+        DownloadTask latest = repository.findTask(task.getId());
+        if (latest == null) {
+            return;
+        }
+        boolean progressLine = false;
+        boolean changed = false;
+        if (line.startsWith("PROGRESS|") || line.startsWith("download:PROGRESS|")) {
+            progressLine = true;
+            String payload = line.startsWith("download:") ? line.substring("download:".length()) : line;
+            String[] parts = payload.split("\\|", -1);
+            if (parts.length >= 4) {
+                applyProgress(latest, parsePercent(parts[1]));
+                latest.setSpeed(clean(parts[2], "-"));
+                latest.setEta(clean(parts[3], "-"));
+                changed = true;
+            }
+        } else if (line.startsWith("[download]")) {
+            progressLine = parseDefaultProgress(latest, line);
+            changed = progressLine;
+        } else if (line.startsWith("FILE:")) {
+            latest.setOutputPath(line.substring("FILE:".length()).trim());
+            changed = true;
+        } else if (line.startsWith("HEIGHT:")) {
+            Integer height = parseHeight(line.substring("HEIGHT:".length()));
+            if (height != null) {
+                detectedHeights.put(task.getId(), height);
+            }
+        } else if (line.contains("Destination:")) {
+            latest.setOutputPath(line.substring(line.indexOf("Destination:") + "Destination:".length()).trim());
+            changed = true;
+        }
+        if (!progressLine) {
+            appendLog(latest, line);
+        } else if (shouldLogProgress(latest)) {
+            appendLog(latest, "下载进度 " + String.format(Locale.ROOT, "%.1f", latest.getProgressPercent()) + "%");
+        }
+        if (!changed) {
+            return;
+        }
+        if (progressLine && !shouldPersistProgress(latest)) {
+            return;
+        }
+        repository.updateTask(latest);
+        emit(latest);
+    }
+
+    private boolean parseDefaultProgress(DownloadTask task, String line) {
+        Matcher matcher = DOWNLOAD_PROGRESS.matcher(line);
+        if (!matcher.find()) {
+            return false;
+        }
+        applyProgress(task, parsePercent(matcher.group(1)));
+        task.setSpeed(clean(matcher.group(2), "-"));
+        task.setEta(clean(matcher.group(3), "-"));
+        return true;
+    }
+
+    private void applyProgress(DownloadTask task, double parsed) {
+        double current = task.getProgressPercent();
+        double next = Math.max(0D, Math.min(99.5D, parsed));
+        if (next < current && current < 100D) {
+            next = current;
+        }
+        task.setProgressPercent(next);
+    }
+
+    private boolean shouldPersistProgress(DownloadTask task) {
+        long now = System.currentTimeMillis();
+        Long lastAt = lastProgressWriteAt.get(task.getId());
+        Double lastValue = lastProgressValue.get(task.getId());
+        double value = task.getProgressPercent();
+        boolean due = lastAt == null || now - lastAt.longValue() >= 500L;
+        boolean moved = lastValue == null || Math.abs(value - lastValue.doubleValue()) >= 0.5D;
+        boolean important = value <= 0D || value >= 100D;
+        if (due || moved || important) {
+            lastProgressWriteAt.put(task.getId(), Long.valueOf(now));
+            lastProgressValue.put(task.getId(), Double.valueOf(value));
+            return true;
+        }
+        return false;
+    }
+
+    private boolean shouldLogProgress(DownloadTask task) {
+        Double lastValue = lastProgressValue.get(task.getId());
+        if (lastValue == null) {
+            return true;
+        }
+        int currentBucket = (int) Math.floor(task.getProgressPercent() / 10D);
+        int lastBucket = (int) Math.floor(lastValue.doubleValue() / 10D);
+        return currentBucket > lastBucket || task.getProgressPercent() >= 100D;
+    }
+
+    private double parsePercent(String raw) {
+        if (raw == null) return 0;
+        try {
+            return Double.parseDouble(raw.replace("%", "").trim());
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private Integer parseHeight(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            String value = raw.replace("p", "").trim();
+            if (value.isEmpty() || "NA".equalsIgnoreCase(value)) {
+                return null;
+            }
+            return Integer.valueOf(Integer.parseInt(value));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String clean(String value, String fallback) {
+        if (value == null || value.trim().isEmpty() || "NA".equalsIgnoreCase(value.trim())) {
+            return fallback;
+        }
+        return value.trim();
+    }
+
+    private void fail(DownloadTask task, String message) {
+        if (task == null) {
+            return;
+        }
+        task.setStatus("failed");
+        task.setErrorMessage(message == null ? "未知错误" : message);
+        task.setFinishedAt(Instant.now());
+        appendLog(task, "失败: " + task.getErrorMessage());
+        repository.updateTask(task);
+        emit(task);
+    }
+
+    private void appendLog(DownloadTask task, String line) {
+        String current = task.getLog() == null ? "" : task.getLog();
+        String next = current + "[" + Instant.now() + "] " + line + System.lineSeparator();
+        if (next.length() > 40000) {
+            next = next.substring(next.length() - 40000);
+        }
+        task.setLog(next);
+    }
+
+    private void emit(DownloadTask task) {
+        CopyOnWriteArrayList<SseEmitter> list = emitters.get(task.getId());
+        if (list == null) {
+            return;
+        }
+        for (SseEmitter emitter : list) {
+            send(emitter, task);
+        }
+    }
+
+    private void send(SseEmitter emitter, DownloadTask task) {
+        try {
+            emitter.send(SseEmitter.event()
+                    .name("task")
+                    .data(task, MediaType.APPLICATION_JSON));
+        } catch (Exception e) {
+            CopyOnWriteArrayList<SseEmitter> list = emitters.get(task.getId());
+            if (list != null) {
+                list.remove(emitter);
+            }
+        }
+    }
+
+    private String printable(List<String> command) {
+        List<String> parts = new ArrayList<String>();
+        for (String part : command) {
+            if (part.contains(" ") || part.contains("|")) {
+                parts.add("\"" + part + "\"");
+            } else {
+                parts.add(part);
+            }
+        }
+        return String.join(" ", parts);
+    }
+
+    private String textOr(String value, String fallback) {
+        return value == null || value.trim().isEmpty() ? fallback : value.trim();
+    }
+
+    private List<DownloadTask> hydrateFileInfo(List<DownloadTask> tasks) {
+        for (DownloadTask task : tasks) {
+            hydrateFileInfo(task);
+        }
+        return tasks;
+    }
+
+    private void hydrateFileInfo(DownloadTask task) {
+        if (task == null || task.getOutputPath() == null || task.getOutputPath().trim().isEmpty()) {
+            return;
+        }
+        File file = resolveOutputFile(task);
+        if (file == null) {
+            return;
+        }
+        boolean shouldPersist = false;
+        String resolvedPath = file.getAbsolutePath();
+        if (!resolvedPath.equals(task.getOutputPath())) {
+            shouldPersist = true;
+        }
+        task.setOutputPath(file.getAbsolutePath());
+        task.setFileName(file.getName());
+        task.setFileExtension(extension(file.getName()));
+        task.setFileSizeBytes(file.length());
+        if (task.getDurationSeconds() == null || task.getDurationSeconds().longValue() <= 0L) {
+            Long duration = probeDurationSeconds(file);
+            if (duration != null && duration.longValue() > 0L) {
+                task.setDurationSeconds(duration);
+                shouldPersist = true;
+            }
+        }
+        if (shouldPersist) {
+            repository.updateTask(task);
+        }
+    }
+
+    private File resolveOutputFile(DownloadTask task) {
+        File file = new File(task.getOutputPath());
+        if (file.exists() && file.isFile()) {
+            return file;
+        }
+        String marker = extractBracketId(task.getOutputPath());
+        if (marker == null || task.getSaveDir() == null || task.getPlatform() == null) {
+            return null;
+        }
+        File platformDir = new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
+        if (!platformDir.exists() || !platformDir.isDirectory()) {
+            return null;
+        }
+        List<Path> matches = new ArrayList<Path>();
+        try (Stream<Path> stream = Files.walk(platformDir.toPath(), 4)) {
+            stream.filter(path -> Files.isRegularFile(path))
+                    .filter(path -> isPreviewFileName(path.getFileName().toString()))
+                    .filter(path -> path.getFileName().toString().contains(marker))
+                    .forEach(path -> matches.add(path));
+        } catch (Exception ignored) {
+            return null;
+        }
+        if (matches.isEmpty()) {
+            return null;
+        }
+        matches.sort((a, b) -> Long.compare(fileLength(b), fileLength(a)));
+        return matches.get(0).toFile();
+    }
+
+    private String extractBracketId(String value) {
+        if (value == null) {
+            return null;
+        }
+        Matcher matcher = Pattern.compile("\\[([^\\[\\]]{6,})\\]").matcher(value);
+        String result = null;
+        while (matcher.find()) {
+            result = matcher.group(1);
+        }
+        return result;
+    }
+
+    private boolean isPreviewFileName(String fileName) {
+        String ext = extension(fileName);
+        return "mp4".equals(ext) || "webm".equals(ext) || "mkv".equals(ext) || "mov".equals(ext) || "m4v".equals(ext) ||
+                "mp3".equals(ext) || "m4a".equals(ext) || "aac".equals(ext) || "wav".equals(ext) || "flac".equals(ext) || "ogg".equals(ext);
+    }
+
+    private long fileLength(Path path) {
+        try {
+            return Files.size(path);
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private Long probeDurationSeconds(File file) {
+        if (file == null || !file.exists() || !file.isFile()) {
+            return null;
+        }
+        Process process = null;
+        try {
+            List<String> command = new ArrayList<String>();
+            command.add(ffprobeCommand);
+            command.add("-v");
+            command.add("error");
+            command.add("-show_entries");
+            command.add("format=duration");
+            command.add("-of");
+            command.add("default=noprint_wrappers=1:nokey=1");
+            command.add(file.getAbsolutePath());
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            String line;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                line = reader.readLine();
+            }
+            if (!process.waitFor(8, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0 || line == null || line.trim().isEmpty()) {
+                return null;
+            }
+            double seconds = Double.parseDouble(line.trim());
+            return Long.valueOf(Math.max(1L, Math.round(seconds)));
+        } catch (Exception ignored) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return null;
+        }
+    }
+
+    private String extension(String fileName) {
+        if (fileName == null) {
+            return "";
+        }
+        int index = fileName.lastIndexOf('.');
+        if (index < 0 || index == fileName.length() - 1) {
+            return "";
+        }
+        return fileName.substring(index + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private String normalizeStatusGroup(String statusGroup) {
+        if ("completed".equals(statusGroup) || "failed".equals(statusGroup)) {
+            return statusGroup;
+        }
+        return "in_progress";
+    }
+
+    private DownloadTask ensureResolutionPrefix(DownloadTask task) {
+        if (task == null || task.getOutputPath() == null || task.getOutputPath().trim().isEmpty()) {
+            return task;
+        }
+        String prefix = resolutionPrefix(task);
+        if (prefix == null) {
+            return task;
+        }
+        try {
+            Path source = new File(task.getOutputPath()).toPath();
+            if (!Files.exists(source) || !Files.isRegularFile(source)) {
+                return task;
+            }
+            String fileName = source.getFileName().toString();
+            if (hasResolutionPrefix(fileName)) {
+                return task;
+            }
+            Path target = source.resolveSibling(prefix + " " + fileName);
+            if (Files.exists(target)) {
+                return task;
+            }
+            Files.move(source, target);
+            task.setOutputPath(target.toFile().getAbsolutePath());
+            appendLog(task, "已按分辨率重命名: " + target.getFileName().toString());
+        } catch (Exception e) {
+            appendLog(task, "分辨率前缀重命名失败: " + e.getMessage());
+        }
+        return task;
+    }
+
+    private String resolutionPrefix(DownloadTask task) {
+        Integer height = detectedHeights.get(task.getId());
+        if (height == null) {
+            height = parseSelectedHeight(task.getSelectedResolution());
+        }
+        if (height == null || height.intValue() <= 0) {
+            return null;
+        }
+        int value = height.intValue();
+        if (value >= 4320) return "8K";
+        if (value >= 2160) return "4K";
+        if (value >= 1440) return "2K";
+        if (value >= 1080) return "1080P";
+        if (value >= 720) return "720P";
+        if (value >= 480) return "480P";
+        return value + "P";
+    }
+
+    private Integer parseSelectedHeight(String resolution) {
+        if (resolution == null) {
+            return null;
+        }
+        String value = resolution.trim().toLowerCase(Locale.ROOT);
+        if (value.startsWith("format:")) {
+            String[] parts = value.split(":");
+            if (parts.length >= 3) {
+                return parseHeight(parts[2]);
+            }
+        }
+        return parseHeight(value);
+    }
+
+    private boolean hasResolutionPrefix(String fileName) {
+        String normalized = fileName == null ? "" : fileName.toUpperCase(Locale.ROOT);
+        return normalized.matches("^(8K|4K|2K|1080P|720P|480P|360P)(\\s|-|_).*");
+    }
+
+    private void deleteOutputFile(DownloadTask task) {
+        String outputPath = task.getOutputPath();
+        if (outputPath == null || outputPath.trim().isEmpty()) {
+            VideoRecord record = repository.findVideoRecordByTaskId(task.getId());
+            outputPath = record == null ? null : record.getOutputPath();
+        }
+        if (outputPath == null || outputPath.trim().isEmpty()) {
+            throw new IllegalArgumentException("没有可删除的本地文件路径");
+        }
+        try {
+            Path path = new File(outputPath).toPath();
+            if (task.isDownloadThumbnail() && deleteVideoFolderIfSafe(task, path)) {
+                return;
+            }
+            if (Files.exists(path) && !Files.isRegularFile(path)) {
+                throw new IllegalArgumentException("目标不是普通文件，已停止删除: " + outputPath);
+            }
+            Files.deleteIfExists(path);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("删除本地文件失败: " + e.getMessage());
+        }
+    }
+
+    private boolean deleteVideoFolderIfSafe(DownloadTask task, Path videoPath) throws Exception {
+        if (!Files.exists(videoPath) || !Files.isRegularFile(videoPath)) {
+            return false;
+        }
+        Path folder = videoPath.getParent();
+        if (folder == null || !Files.isDirectory(folder)) {
+            return false;
+        }
+        File platformDir = new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
+        Path base = platformDir.toPath().toRealPath();
+        Path candidate = folder.toRealPath();
+        if (!candidate.startsWith(base) || candidate.equals(base)) {
+            return false;
+        }
+        List<Path> paths = new ArrayList<Path>();
+        try (Stream<Path> stream = Files.walk(candidate)) {
+            stream.sorted(Comparator.reverseOrder()).forEach(path -> paths.add(path));
+        }
+        for (Path path : paths) {
+            deletePathWithRetry(path);
+        }
+        return true;
+    }
+
+    private void deletePathWithRetry(Path path) throws Exception {
+        try {
+            Files.deleteIfExists(path);
+        } catch (Exception first) {
+            Thread.sleep(250L);
+            Files.deleteIfExists(path);
+        }
+    }
+}
