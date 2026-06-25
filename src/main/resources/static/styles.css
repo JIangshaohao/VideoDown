@@ -33,10 +33,28 @@ button, input, select, textarea {
     font: inherit;
 }
 
+button, select, label, input[type="checkbox"] {
+    cursor: pointer;
+}
+
+input[type="text"], input[type="number"], input:not([type]), textarea {
+    cursor: text;
+}
+
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: 3px solid rgba(31, 122, 215, .18);
+    outline-offset: 2px;
+}
+
 .shell {
     min-height: 100vh;
     display: grid;
     grid-template-columns: 138px 1fr;
+    transition: grid-template-columns .2s ease;
+}
+
+.shell.sidebar-collapsed {
+    grid-template-columns: 82px 1fr;
 }
 
 .sidebar {
@@ -49,18 +67,62 @@ button, input, select, textarea {
 
 .brand {
     padding: 18px 12px 16px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.brand-copy {
+    min-width: 0;
 }
 
 .brand-title {
     font-size: 23px;
     font-weight: 700;
     line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .brand-subtitle {
     color: #4b535d;
     font-weight: 600;
     margin-top: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nav-toggle {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 auto;
+    border: 1px solid #d8e5f0;
+    border-radius: 10px;
+    background: #fff;
+    color: #506172;
+    cursor: pointer;
+    transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+
+.nav-toggle:hover {
+    border-color: #bcd5ec;
+    background: #f7fbff;
+    transform: translateY(-1px);
+}
+
+.sidebar-collapsed .brand {
+    justify-content: center;
+    padding-left: 10px;
+    padding-right: 10px;
+}
+
+.sidebar-collapsed .brand-copy,
+.sidebar-collapsed .nav-item b {
+    display: none;
 }
 
 .nav {
@@ -77,7 +139,13 @@ button, input, select, textarea {
     justify-items: center;
     gap: 8px;
     padding: 10px 8px;
-    cursor: default;
+    cursor: pointer;
+    transition: color .18s ease, transform .18s ease;
+}
+
+.nav-item:hover {
+    color: var(--blue-ink);
+    transform: translateY(-1px);
 }
 
 .nav-item span {
@@ -87,6 +155,14 @@ button, input, select, textarea {
     display: grid;
     place-items: center;
     font-size: 34px;
+    transition: background .18s ease, box-shadow .18s ease;
+}
+
+.sidebar-collapsed .nav-item span {
+    width: 54px;
+    height: 54px;
+    border-radius: 16px;
+    font-size: 26px;
 }
 
 .nav-item b {
@@ -119,12 +195,18 @@ button, input, select, textarea {
     top: 0;
     z-index: 3;
     overflow: visible;
+    flex-wrap: wrap;
 }
 
 .toolbar-left, .toolbar-right, .inline-field, .form-row, .modal-actions {
     display: flex;
     align-items: center;
     gap: 12px;
+}
+
+.toolbar-left, .toolbar-right {
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .toolbar-group.hidden {
@@ -134,6 +216,7 @@ button, input, select, textarea {
 .primary, .secondary, .select-button, .icon-button, .ghost {
     border: 0;
     cursor: pointer;
+    transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .12s ease, color .18s ease;
 }
 
 .primary {
@@ -147,6 +230,11 @@ button, input, select, textarea {
 
 .primary:hover {
     background: var(--blue-ink);
+}
+
+.primary:active, .secondary:active, .select-button:active, .icon-button:active, .ghost:active,
+.task-actions button:active, .conversion-actions .icon-action:active {
+    transform: translateY(1px);
 }
 
 .primary span {
@@ -246,6 +334,11 @@ button, input, select, textarea {
     background: #fff;
     color: #4d5864;
     box-shadow: 0 10px 22px rgba(25, 38, 55, .08);
+}
+
+.icon-button:hover {
+    color: var(--blue-ink);
+    box-shadow: 0 12px 26px rgba(25, 38, 55, .12);
 }
 
 .icon-button.flat {
@@ -623,15 +716,18 @@ button, input, select, textarea {
     border-radius: 14px;
     padding: 14px 15px;
     display: grid;
-    gap: 10px;
+    grid-template-columns: 132px minmax(0, 1fr);
+    align-items: start;
+    gap: 14px;
     background: #fff;
     cursor: pointer;
-    transition: border-color .18s ease, box-shadow .18s ease;
+    transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
 }
 
 .task:hover {
     border-color: #d8e4ef;
     box-shadow: 0 12px 28px rgba(33, 48, 66, .06);
+    transform: translateY(-1px);
 }
 
 .task.active {
@@ -644,6 +740,45 @@ button, input, select, textarea {
     display: flex;
     align-items: center;
     gap: 10px;
+}
+
+.task-body {
+    min-width: 0;
+    display: grid;
+    gap: 10px;
+}
+
+.task-thumb {
+    position: relative;
+    width: 132px;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-radius: 10px;
+    background: #e7eef6;
+    display: grid;
+    place-items: center;
+}
+
+.task-thumb img, .task-thumb video {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+}
+
+.task-thumb video + .task-thumb-fallback {
+    display: none;
+}
+
+.task-thumb-fallback {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    color: #315d86;
+    background: linear-gradient(135deg, #e8f3ff, #f5f8fb);
+    font-weight: 800;
+    letter-spacing: 0;
 }
 
 .task-top {
@@ -919,7 +1054,7 @@ button, input, select, textarea {
 }
 
 .convert-empty {
-    width: min(760px, calc(100vw - 360px));
+    width: min(760px, calc(100vw - 220px));
     min-height: 310px;
     margin: 150px auto 0;
     display: grid;
@@ -961,16 +1096,23 @@ button, input, select, textarea {
 }
 
 .conversion-item {
-    min-height: 116px;
+    min-height: 136px;
     display: grid;
-    grid-template-columns: 168px minmax(0, 1fr) auto;
+    grid-template-columns: 184px minmax(0, 1fr) auto;
     align-items: center;
     gap: 18px;
-    padding: 14px;
+    padding: 16px;
     border: 1px solid #e3ebf4;
     border-radius: 12px;
     background: #fff;
     box-shadow: 0 12px 28px rgba(31, 44, 60, .06);
+    transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.conversion-item:hover {
+    border-color: #d4e2ef;
+    box-shadow: 0 16px 34px rgba(31, 44, 60, .09);
+    transform: translateY(-1px);
 }
 
 .conversion-thumb {
@@ -982,6 +1124,33 @@ button, input, select, textarea {
     background: linear-gradient(135deg, #e7f2ff, #f3f7fb);
     color: #244d78;
     font-weight: 700;
+    position: relative;
+}
+
+.conversion-thumb img, .conversion-thumb video {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+}
+
+.conversion-thumb-fallback {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+}
+
+.conversion-format-chip {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .88);
+    color: #244d78;
+    font-size: 12px;
+    font-weight: 800;
 }
 
 .conversion-main {
@@ -990,22 +1159,71 @@ button, input, select, textarea {
 
 .conversion-main h3 {
     margin: 0 0 10px;
-    font-size: 20px;
+    font-size: 18px;
     line-height: 1.35;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.conversion-flow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+}
+
+.conversion-side {
+    min-width: 0;
+    display: grid;
+    gap: 7px;
+}
+
+.conversion-side strong {
+    color: #3f4a56;
+    font-size: 14px;
+}
+
+.conversion-arrow {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    color: #718192;
+    margin-top: 18px;
+}
+
 .conversion-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     color: var(--muted);
 }
 
+.conversion-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 4px 8px;
+    border: 1px solid #e5ecf3;
+    border-radius: 9px;
+    background: #f8fbfe;
+    color: #526170;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.conversion-info small {
+    color: #81909e;
+    font-size: 12px;
+}
+
 .conversion-badge {
+    display: inline-flex;
+    width: fit-content;
+    margin-top: 10px;
     min-width: 48px;
     padding: 3px 10px;
     border-radius: 999px;
@@ -1035,6 +1253,8 @@ button, input, select, textarea {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .conversion-actions .icon-action {
@@ -1044,6 +1264,19 @@ button, input, select, textarea {
     border-radius: 10px;
     background: #fff;
     cursor: pointer;
+    transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .12s ease;
+}
+
+.conversion-actions .icon-action:hover {
+    border-color: #b9c8d8;
+    background: #f7fafc;
+}
+
+.conversion-actions .primary-action {
+    border-color: var(--blue);
+    background: var(--blue);
+    color: #fff;
+    box-shadow: 0 10px 20px rgba(31, 122, 215, .18);
 }
 
 .pagination label, .page-jump {
@@ -1407,6 +1640,16 @@ input[readonly] {
     .download-options {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .conversion-item {
+        grid-template-columns: 156px minmax(0, 1fr);
+    }
+    .conversion-actions {
+        grid-column: 2;
+        justify-content: flex-start;
+    }
+    .toolbar {
+        align-items: flex-start;
+    }
 }
 
 @media (max-width: 900px) {
@@ -1416,13 +1659,22 @@ input[readonly] {
     .task-detail {
         position: static;
     }
+    .conversion-flow {
+        grid-template-columns: 1fr;
+    }
+    .conversion-arrow {
+        width: auto;
+        height: 20px;
+        margin-top: 0;
+        justify-content: start;
+    }
 }
 
 @media (max-width: 760px) {
     .shell {
-        grid-template-columns: 88px 1fr;
+        grid-template-columns: 76px 1fr;
     }
-    .brand-subtitle, .nav-item b {
+    .brand-copy, .brand-subtitle, .nav-item b {
         display: none;
     }
     .brand-title {
@@ -1439,6 +1691,22 @@ input[readonly] {
     }
     .toolbar-left, .toolbar-right {
         justify-content: space-between;
+    }
+    .toolbar-left[data-toolbar-view="convert"] {
+        justify-content: flex-start;
+    }
+    .add-menu {
+        width: 100%;
+    }
+    .add-menu .primary:not(.split) {
+        flex: 1 1 auto;
+    }
+    .format-label {
+        width: 74px;
+    }
+    .format-select {
+        flex: 1 1 180px;
+        width: auto;
     }
     .select-button, .search, .save-button {
         width: 100%;
@@ -1487,11 +1755,85 @@ input[readonly] {
     .task-top, .task-meta, .task-actions {
         align-items: flex-start;
     }
+    .task {
+        grid-template-columns: 104px minmax(0, 1fr);
+        padding: 12px;
+    }
+    .task-thumb {
+        width: 104px;
+    }
+    .task-top {
+        gap: 8px;
+    }
+    .task-actions {
+        flex-wrap: wrap;
+    }
+    .convert-view {
+        padding: 14px;
+    }
+    .convert-empty {
+        width: 100%;
+        margin-top: 70px;
+    }
+    .conversion-item {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+    .conversion-thumb {
+        width: min(220px, 100%);
+    }
+    .conversion-actions {
+        grid-column: auto;
+        justify-content: flex-start;
+    }
     .task-switcher {
         width: 100%;
         overflow-x: auto;
     }
     .pagination {
         justify-content: flex-start;
+    }
+}
+
+@media (max-width: 520px) {
+    .shell, .shell.sidebar-collapsed {
+        grid-template-columns: 1fr;
+    }
+    .sidebar {
+        position: sticky;
+        height: auto;
+        z-index: 4;
+    }
+    .brand {
+        display: none;
+    }
+    .nav {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: 8px;
+    }
+    .nav-item {
+        padding: 8px;
+    }
+    .nav-item span {
+        width: 44px;
+        height: 44px;
+        font-size: 22px;
+    }
+    .nav-item b {
+        display: block;
+        font-size: 13px;
+    }
+    .shell.sidebar-collapsed .nav-item b {
+        display: block;
+    }
+    .task {
+        grid-template-columns: 1fr;
+    }
+    .task-thumb {
+        width: 100%;
+    }
+    .status-tab {
+        width: auto;
+        min-width: 104px;
     }
 }

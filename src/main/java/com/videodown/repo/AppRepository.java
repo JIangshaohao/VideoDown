@@ -50,7 +50,8 @@ public class AppRepository {
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS conversion_tasks (" +
                 "id VARCHAR(64) PRIMARY KEY, input_path TEXT NOT NULL, output_path TEXT, " +
                 "input_format VARCHAR(32), output_format VARCHAR(32), status VARCHAR(32), " +
-                "progress_percent DOUBLE, duration_seconds BIGINT, file_size_bytes BIGINT, " +
+                "progress_percent DOUBLE, duration_seconds BIGINT, input_file_size_bytes BIGINT, file_size_bytes BIGINT, " +
+                "resolution VARCHAR(64), thumbnail_path TEXT, " +
                 "error_message TEXT, log TEXT, created_at TIMESTAMP, finished_at TIMESTAMP)");
         ensureColumn("download_tasks", "uploader", "TEXT");
         ensureColumn("download_tasks", "subtitle_language", "VARCHAR(64)");
@@ -61,6 +62,9 @@ public class AppRepository {
         ensureColumn("video_records", "uploader", "TEXT");
         ensureColumn("video_records", "duration_seconds", "BIGINT");
         ensureColumn("conversion_tasks", "file_size_bytes", "BIGINT");
+        ensureColumn("conversion_tasks", "input_file_size_bytes", "BIGINT");
+        ensureColumn("conversion_tasks", "resolution", "VARCHAR(64)");
+        ensureColumn("conversion_tasks", "thumbnail_path", "TEXT");
         insertSettingIfMissing("downloadDir", defaultDownloadDir);
         insertSettingIfMissing("defaultResolution", "best");
         insertSettingIfMissing("maxConcurrency", "1");
@@ -68,7 +72,7 @@ public class AppRepository {
         insertSettingIfMissing("downloadThumbnail", "false");
         jdbcTemplate.update("UPDATE download_tasks SET status = 'failed', error_message = '服务重启，之前运行中的任务已停止', finished_at = ? WHERE status = 'running'",
                 Timestamp.from(Instant.now()));
-        jdbcTemplate.update("UPDATE conversion_tasks SET status = 'failed', error_message = '服务重启，之前运行中的转换任务已停止', finished_at = ? WHERE status IN ('queued', 'running')",
+        jdbcTemplate.update("UPDATE conversion_tasks SET status = 'failed', error_message = '服务重启，之前运行中的转换任务已停止', finished_at = ? WHERE status = 'running'",
                 Timestamp.from(Instant.now()));
         migrateLegacyWorkspacePath();
     }
@@ -113,6 +117,7 @@ public class AppRepository {
         replaceColumnPath("conversion_tasks", "log", oldPath, newPath);
         replaceColumnPath("conversion_tasks", "input_path", oldPath, newPath);
         replaceColumnPath("conversion_tasks", "output_path", oldPath, newPath);
+        replaceColumnPath("conversion_tasks", "thumbnail_path", oldPath, newPath);
     }
 
     private void replaceColumnPath(String table, String column, String oldPath, String newPath) {
@@ -267,17 +272,18 @@ public class AppRepository {
     }
 
     public void insertConversionTask(ConversionTask task) {
-        jdbcTemplate.update("INSERT INTO conversion_tasks(id, input_path, output_path, input_format, output_format, status, progress_percent, duration_seconds, file_size_bytes, error_message, log, created_at, finished_at) " +
-                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        jdbcTemplate.update("INSERT INTO conversion_tasks(id, input_path, output_path, input_format, output_format, status, progress_percent, duration_seconds, input_file_size_bytes, file_size_bytes, resolution, thumbnail_path, error_message, log, created_at, finished_at) " +
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 task.getId(), task.getInputPath(), task.getOutputPath(), task.getInputFormat(), task.getOutputFormat(),
-                task.getStatus(), task.getProgressPercent(), task.getDurationSeconds(), task.getFileSizeBytes(),
-                task.getErrorMessage(), task.getLog(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()));
+                task.getStatus(), task.getProgressPercent(), task.getDurationSeconds(), task.getInputFileSizeBytes(), task.getFileSizeBytes(),
+                task.getResolution(), task.getThumbnailPath(), task.getErrorMessage(), task.getLog(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()));
     }
 
     public void updateConversionTask(ConversionTask task) {
-        jdbcTemplate.update("UPDATE conversion_tasks SET input_path = ?, output_path = ?, input_format = ?, output_format = ?, status = ?, progress_percent = ?, duration_seconds = ?, file_size_bytes = ?, error_message = ?, log = ?, created_at = ?, finished_at = ? WHERE id = ?",
+        jdbcTemplate.update("UPDATE conversion_tasks SET input_path = ?, output_path = ?, input_format = ?, output_format = ?, status = ?, progress_percent = ?, duration_seconds = ?, input_file_size_bytes = ?, file_size_bytes = ?, resolution = ?, thumbnail_path = ?, error_message = ?, log = ?, created_at = ?, finished_at = ? WHERE id = ?",
                 task.getInputPath(), task.getOutputPath(), task.getInputFormat(), task.getOutputFormat(), task.getStatus(),
-                task.getProgressPercent(), task.getDurationSeconds(), task.getFileSizeBytes(), task.getErrorMessage(), task.getLog(),
+                task.getProgressPercent(), task.getDurationSeconds(), task.getInputFileSizeBytes(), task.getFileSizeBytes(),
+                task.getResolution(), task.getThumbnailPath(), task.getErrorMessage(), task.getLog(),
                 timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()), task.getId());
     }
 
@@ -311,7 +317,10 @@ public class AppRepository {
                 task.setStatus(rs.getString("status"));
                 task.setProgressPercent(rs.getDouble("progress_percent"));
                 task.setDurationSeconds(nullableLong(rs, "duration_seconds"));
+                task.setInputFileSizeBytes(nullableLong(rs, "input_file_size_bytes"));
                 task.setFileSizeBytes(nullableLong(rs, "file_size_bytes"));
+                task.setResolution(rs.getString("resolution"));
+                task.setThumbnailPath(rs.getString("thumbnail_path"));
                 task.setErrorMessage(rs.getString("error_message"));
                 task.setLog(rs.getString("log"));
                 task.setCreatedAt(instant(rs.getTimestamp("created_at")));

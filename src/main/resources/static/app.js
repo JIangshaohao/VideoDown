@@ -43,6 +43,7 @@ const platforms = [
 ];
 
 document.addEventListener('DOMContentLoaded', async () => {
+    initSidebarState();
     renderPlatforms();
     bindEvents();
     await loadSettings();
@@ -54,6 +55,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 function bindEvents() {
+    document.getElementById('toggleSidebar').addEventListener('click', toggleSidebar);
     document.querySelectorAll('[data-view]').forEach(button => {
         button.addEventListener('click', () => switchView(button.dataset.view));
     });
@@ -109,12 +111,33 @@ function bindEvents() {
     document.getElementById('pickConvertFiles').addEventListener('click', pickConvertFiles);
     document.getElementById('pickConvertFolder').addEventListener('click', pickConvertFolder);
     document.getElementById('startConversions').addEventListener('click', startConversions);
+    document.getElementById('convertOutputFormat').addEventListener('change', renderConversions);
     document.getElementById('refreshConversions').addEventListener('click', () => loadConversions());
     document.getElementById('openSettingsFromConvert').addEventListener('click', openSettings);
     document.getElementById('confirmConversionDelete').addEventListener('click', confirmConversionDelete);
     document.querySelectorAll('[data-close]').forEach(button => {
         button.addEventListener('click', () => closeModal(button.dataset.close));
     });
+}
+
+function initSidebarState() {
+    const collapsed = localStorage.getItem('videodown.sidebarCollapsed') === 'true';
+    document.querySelector('.shell').classList.toggle('sidebar-collapsed', collapsed);
+    const toggle = document.getElementById('toggleSidebar');
+    if (toggle) {
+        toggle.title = collapsed ? '展开导航' : '收起导航';
+        toggle.setAttribute('aria-label', toggle.title);
+    }
+}
+
+function toggleSidebar() {
+    const shell = document.querySelector('.shell');
+    const collapsed = !shell.classList.contains('sidebar-collapsed');
+    shell.classList.toggle('sidebar-collapsed', collapsed);
+    localStorage.setItem('videodown.sidebarCollapsed', String(collapsed));
+    const toggle = document.getElementById('toggleSidebar');
+    toggle.title = collapsed ? '展开导航' : '收起导航';
+    toggle.setAttribute('aria-label', toggle.title);
 }
 
 function switchView(view) {
@@ -318,28 +341,31 @@ function taskHtml(task) {
     const active = task.id === state.selectedTaskId ? ' active' : '';
     return `
         <article class="task${active}" data-task-id="${escapeAttr(task.id)}">
-            <div class="task-top">
-                <label class="task-check">
-                    <input type="checkbox" data-select-task="${task.id}" ${checked} ${disabledSelect}>
-                    <span class="task-title" title="${escapeAttr(task.title || task.url)}">${escapeHtml(task.title || task.url)}</span>
-                </label>
-                <span class="${statusClass}">${statusText(task.status)}</span>
-            </div>
-            ${(task.status === 'running' || task.status === 'queued') ? `<div class="progress"><div style="width:${percent}%"></div></div>` : ''}
-            <div class="task-meta">
-                <span class="badge">${escapeHtml(task.platform || 'Other')}</span>
-                <span>${escapeHtml(formatResolutionDisplay(task.selectedResolution || 'best'))}</span>
-                ${(task.status === 'running' || task.status === 'queued') ? `<span>${percent.toFixed(1)}%</span><span>${escapeHtml(task.speed || '-')}</span><span>ETA ${escapeHtml(task.eta || '-')}</span>` : ''}
-                ${fileText ? `<span>${escapeHtml(fileText)}</span>` : ''}
-                <span class="path-text">${escapeHtml(task.outputPath || task.saveDir || '')}</span>
-            </div>
-            ${task.errorMessage ? `<div class="task-message status-failed">${escapeHtml(task.errorMessage)}</div>` : ''}
-            <div class="task-actions">
-                ${canCancel ? `<button data-cancel="${task.id}">取消</button>` : ''}
-                ${canRedownload ? `<button data-redownload="${task.id}">再次下载</button>` : ''}
-                ${canOpen ? `<button class="icon-action" data-open-location="${task.id}" title="打开所在文件夹">📁</button>` : ''}
-                ${canDelete ? `<button data-delete="${task.id}">删除</button>` : ''}
-                <button data-log="${task.id}">日志</button>
+            ${taskThumbHtml(task)}
+            <div class="task-body">
+                <div class="task-top">
+                    <label class="task-check">
+                        <input type="checkbox" data-select-task="${task.id}" ${checked} ${disabledSelect}>
+                        <span class="task-title" title="${escapeAttr(task.title || task.url)}">${escapeHtml(task.title || task.url)}</span>
+                    </label>
+                    <span class="${statusClass}">${statusText(task.status)}</span>
+                </div>
+                ${(task.status === 'running' || task.status === 'queued') ? `<div class="progress"><div style="width:${percent}%"></div></div>` : ''}
+                <div class="task-meta">
+                    <span class="badge">${escapeHtml(task.platform || 'Other')}</span>
+                    <span>${escapeHtml(formatResolutionDisplay(task.selectedResolution || 'best'))}</span>
+                    ${(task.status === 'running' || task.status === 'queued') ? `<span>${percent.toFixed(1)}%</span><span>${escapeHtml(task.speed || '-')}</span><span>ETA ${escapeHtml(task.eta || '-')}</span>` : ''}
+                    ${fileText ? `<span>${escapeHtml(fileText)}</span>` : ''}
+                    <span class="path-text">${escapeHtml(task.outputPath || task.saveDir || '')}</span>
+                </div>
+                ${task.errorMessage ? `<div class="task-message status-failed">${escapeHtml(task.errorMessage)}</div>` : ''}
+                <div class="task-actions">
+                    ${canCancel ? `<button data-cancel="${task.id}">取消</button>` : ''}
+                    ${canRedownload ? `<button data-redownload="${task.id}">再次下载</button>` : ''}
+                    ${canOpen ? `<button class="icon-action" data-open-location="${task.id}" title="打开所在文件夹">📁</button>` : ''}
+                    ${canDelete ? `<button data-delete="${task.id}">删除</button>` : ''}
+                    <button data-log="${task.id}">日志</button>
+                </div>
             </div>
         </article>
     `;
@@ -348,6 +374,20 @@ function taskHtml(task) {
 function selectTask(id) {
     state.selectedTaskId = state.selectedTaskId === id ? null : id;
     renderTasks();
+}
+
+function taskThumbHtml(task) {
+    const title = escapeAttr(task.title || task.url || '视频封面');
+    const poster = mediaUrl(thumbnailPath(task));
+    const media = mediaUrl(task.outputPath || '');
+    const fallback = `<div class="task-thumb-fallback">${escapeHtml((task.platform || extensionFromPath(task.outputPath) || 'VID').slice(0, 3).toUpperCase())}</div>`;
+    if (poster) {
+        return `<div class="task-thumb"><img src="${escapeAttr(poster)}" alt="${title}" onerror="this.replaceWith(this.nextElementSibling)">${media && isVideoPath(task.outputPath || '') ? `<video muted preload="metadata" src="${escapeAttr(media)}"></video>` : fallback}</div>`;
+    }
+    if (media && isVideoPath(task.outputPath || '')) {
+        return `<div class="task-thumb"><video muted preload="metadata" src="${escapeAttr(media)}"></video></div>`;
+    }
+    return `<div class="task-thumb">${fallback}</div>`;
 }
 
 function renderTaskDetail() {
@@ -1004,7 +1044,8 @@ async function createConversionTasks(inputPaths) {
 }
 
 async function startConversions() {
-    await api('/api/conversions/start', {method: 'POST'});
+    const outputFormat = document.getElementById('convertOutputFormat').value;
+    await api(`/api/conversions/start?outputFormat=${encodeURIComponent(outputFormat)}`, {method: 'POST'});
     await loadConversions();
     state.conversions.forEach(task => {
         if ((task.status === 'running' || task.status === 'queued') && !state.conversionSources[task.id]) {
@@ -1048,6 +1089,9 @@ function renderConversions() {
     list.querySelectorAll('[data-conversion-cancel]').forEach(button => {
         button.addEventListener('click', () => cancelConversion(button.dataset.conversionCancel));
     });
+    list.querySelectorAll('[data-conversion-start]').forEach(button => {
+        button.addEventListener('click', () => startConversion(button.dataset.conversionStart));
+    });
     list.querySelectorAll('[data-conversion-delete]').forEach(button => {
         const task = state.conversions.find(item => item.id === button.dataset.conversionDelete);
         button.addEventListener('click', () => openConversionDeleteModal(task));
@@ -1059,32 +1103,90 @@ function conversionHtml(task) {
     const running = task.status === 'running';
     const queued = task.status === 'queued';
     const completed = task.status === 'completed';
+    const canStart = !running && !completed;
     const inputName = basename(task.inputPath);
     const outputFolder = dirname(task.outputPath);
+    const outputFormat = currentConversionOutputFormat(task);
+    const outputPath = conversionTargetPath(task, outputFormat);
+    const resolution = task.resolution || '分辨率未知';
     return `
         <article class="conversion-item status-${escapeAttr(task.status)}">
-            <div class="conversion-thumb">
-                <span>${escapeHtml((task.inputFormat || '').toUpperCase() || 'VIDEO')}</span>
-            </div>
+            ${conversionThumbHtml(task)}
             <div class="conversion-main">
                 <h3 title="${escapeAttr(inputName)}">${escapeHtml(inputName)}</h3>
-                <div class="conversion-meta">
-                    <span class="conversion-badge">${escapeHtml(conversionStatusText(task.status))}</span>
-                    <span>${escapeHtml(formatDuration(task.durationSeconds))}</span>
-                    <span>${escapeHtml(formatBytes(task.fileSizeBytes || 0))}</span>
-                    <span>${escapeHtml((task.outputFormat || '').toUpperCase())}</span>
+                <div class="conversion-flow">
+                    <div class="conversion-side">
+                        <strong>输入</strong>
+                        <div class="conversion-meta">
+                            ${conversionInfoItem('格式', (task.inputFormat || '').toUpperCase() || 'VIDEO')}
+                            ${conversionInfoItem('时长', formatDuration(task.durationSeconds))}
+                            ${conversionInfoItem('大小', formatBytes(task.inputFileSizeBytes || 0))}
+                            ${conversionInfoItem('分辨率', resolution)}
+                        </div>
+                    </div>
+                    <div class="conversion-arrow">↔</div>
+                    <div class="conversion-side">
+                        <strong>目标</strong>
+                        <div class="conversion-meta">
+                            ${conversionInfoItem('格式', outputFormat.toUpperCase())}
+                            ${conversionInfoItem('时长', formatDuration(task.durationSeconds))}
+                            ${conversionInfoItem('分辨率', resolution)}
+                        </div>
+                    </div>
                 </div>
+                <span class="conversion-badge">${escapeHtml(conversionStatusText(task.status))}</span>
                 ${(running || queued) ? `<div class="progress"><div style="width:${queued ? 0 : percent}%"></div></div>` : ''}
                 ${task.errorMessage ? `<div class="task-message status-failed">${escapeHtml(task.errorMessage)}</div>` : ''}
-                <div class="conversion-path" title="${escapeAttr(task.outputPath || outputFolder || '')}">${escapeHtml(task.outputPath || outputFolder || '')}</div>
+                <div class="conversion-path" title="${escapeAttr(outputPath || outputFolder || '')}">${escapeHtml(outputPath || outputFolder || '')}</div>
             </div>
             <div class="conversion-actions">
                 ${(running || queued) ? `<button class="icon-action" data-conversion-cancel="${task.id}" title="取消">×</button>` : ''}
-                ${task.outputPath ? `<button class="icon-action" data-conversion-open="${task.id}" title="打开所在文件夹">📁</button>` : ''}
+                ${canStart ? `<button class="icon-action primary-action" data-conversion-start="${task.id}" title="转换">▷</button>` : ''}
+                ${completed ? `<button class="icon-action" data-conversion-open="${task.id}" title="打开所在文件夹">📁</button>` : ''}
                 ${!running ? `<button class="icon-action" data-conversion-delete="${task.id}" title="删除">🗑</button>` : ''}
             </div>
         </article>
     `;
+}
+
+async function startConversion(id) {
+    const outputFormat = document.getElementById('convertOutputFormat').value;
+    await api(`/api/conversions/${encodeURIComponent(id)}/start?outputFormat=${encodeURIComponent(outputFormat)}`, {method: 'POST'});
+    await loadConversions();
+}
+
+function currentConversionOutputFormat(task) {
+    if (task.status === 'queued' || task.status === 'failed' || task.status === 'canceled') {
+        return document.getElementById('convertOutputFormat').value || task.outputFormat || 'mp4';
+    }
+    return task.outputFormat || document.getElementById('convertOutputFormat').value || 'mp4';
+}
+
+function conversionTargetPath(task, outputFormat) {
+    const path = task.outputPath || '';
+    if (!path || !outputFormat || task.status === 'running' || task.status === 'completed') {
+        return path;
+    }
+    const dot = path.lastIndexOf('.');
+    return dot >= 0 ? path.slice(0, dot + 1) + outputFormat.toLowerCase() : `${path}.${outputFormat.toLowerCase()}`;
+}
+
+function conversionThumbHtml(task) {
+    const thumbnail = mediaUrl(task.thumbnailPath || '');
+    const inputMedia = mediaUrl(task.inputPath || '');
+    const label = escapeHtml((task.inputFormat || '').toUpperCase() || 'VIDEO');
+    const fallback = `<div class="conversion-thumb-fallback"><span>${label}</span></div>`;
+    if (thumbnail) {
+        return `<div class="conversion-thumb"><img src="${escapeAttr(thumbnail)}" alt="视频封面" onerror="this.replaceWith(this.nextElementSibling)">${inputMedia ? `<video muted preload="metadata" src="${escapeAttr(inputMedia)}"></video>` : fallback}</div>`;
+    }
+    if (inputMedia) {
+        return `<div class="conversion-thumb"><video muted preload="metadata" src="${escapeAttr(inputMedia)}"></video><span class="conversion-format-chip">${label}</span></div>`;
+    }
+    return `<div class="conversion-thumb">${fallback}</div>`;
+}
+
+function conversionInfoItem(label, value) {
+    return `<span class="conversion-info"><small>${escapeHtml(label)}</small>${escapeHtml(value || '-')}</span>`;
 }
 
 function subscribeConversion(id) {
@@ -1363,9 +1465,10 @@ function compactUrl(url) {
 function formatDuration(seconds) {
     const value = Number(seconds || 0);
     if (value <= 0) return '时长未知';
-    const minutes = Math.floor(value / 60);
+    const hours = Math.floor(value / 3600);
+    const minutes = Math.floor((value % 3600) / 60);
     const rest = Math.floor(value % 60);
-    return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
 }
 
 function formatBytes(bytes) {

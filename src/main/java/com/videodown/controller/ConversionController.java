@@ -35,8 +35,14 @@ public class ConversionController {
     }
 
     @PostMapping("/start")
-    public List<ConversionTask> start() {
-        return conversionService.startAll();
+    public List<ConversionTask> start(@RequestParam(value = "outputFormat", required = false) String outputFormat) {
+        return conversionService.startAll(outputFormat);
+    }
+
+    @PostMapping("/{id}/start")
+    public ConversionTask startOne(@PathVariable String id,
+                                   @RequestParam(value = "outputFormat", required = false) String outputFormat) {
+        return conversionService.start(id, outputFormat);
     }
 
     @GetMapping("/{id}/events")

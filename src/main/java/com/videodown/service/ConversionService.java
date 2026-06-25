@@ -76,7 +76,11 @@ public class ConversionService {
     }
 
     public List<ConversionTask> list() {
-        return repository.listConversionTasks();
+        List<ConversionTask> tasks = repository.listConversionTasks();
+        for (ConversionTask task : tasks) {
+            hydrateMetadata(task);
+        }
+        return tasks;
     }
 
     public List<ConversionTask> create(ConversionRequest request) {
@@ -105,22 +109,50 @@ public class ConversionService {
             task.setStatus("queued");
             task.setProgressPercent(0D);
             task.setDurationSeconds(probeDurationSeconds(file));
+            task.setInputFileSizeBytes(Long.valueOf(file.length()));
             task.setFileSizeBytes(Long.valueOf(0L));
+            task.setResolution(probeResolution(file));
+            task.setThumbnailPath(null);
             task.setLog("");
             task.setCreatedAt(Instant.now());
             repository.insertConversionTask(task);
+            scheduleThumbnail(task.getId(), file, outputDir);
             created.add(task);
         }
         return created;
     }
 
-    public List<ConversionTask> startAll() {
+    public List<ConversionTask> startAll(String outputFormat) {
         List<ConversionTask> queued = repository.listQueuedConversionTasks();
         for (ConversionTask task : queued) {
+            updateOutputFormat(task, outputFormat);
             pending.add(task.getId());
         }
         schedule();
         return repository.listConversionTasks();
+    }
+
+    public ConversionTask start(String id, String outputFormat) {
+        ConversionTask task = repository.findConversionTask(id);
+        if (task == null) {
+            throw new IllegalArgumentException("转换任务不存在");
+        }
+        if ("running".equals(task.getStatus())) {
+            return task;
+        }
+        if ("completed".equals(task.getStatus())) {
+            throw new IllegalArgumentException("已完成的转换任务无需重复开始");
+        }
+        if (!"queued".equals(task.getStatus())) {
+            task.setStatus("queued");
+            task.setProgressPercent(0D);
+            task.setErrorMessage(null);
+        }
+        updateOutputFormat(task, outputFormat);
+        repository.updateConversionTask(task);
+        pending.add(task.getId());
+        schedule();
+        return task;
     }
 
     public ConversionTask cancel(String id) {
@@ -275,6 +307,64 @@ public class ConversionService {
         command.add("-nostats");
         command.add(task.getOutputPath());
         return command;
+    }
+
+    private void updateOutputFormat(ConversionTask task, String requestedFormat) {
+        String outputFormat = normalizeOutputFormat(requestedFormat);
+        if (requestedFormat == null || requestedFormat.trim().isEmpty() || outputFormat.equals(task.getOutputFormat())) {
+            return;
+        }
+        File input = new File(task.getInputPath());
+        task.setOutputFormat(outputFormat);
+        task.setOutputPath(uniqueOutputPath(convertedDirectory(), input, outputFormat));
+    }
+
+    private void hydrateMetadata(ConversionTask task) {
+        if (task == null || task.getInputPath() == null || task.getInputPath().trim().isEmpty()) {
+            return;
+        }
+        File input = new File(task.getInputPath());
+        if (!input.exists() || !input.isFile()) {
+            return;
+        }
+        boolean changed = false;
+        if (task.getInputFileSizeBytes() == null || task.getInputFileSizeBytes().longValue() <= 0L) {
+            task.setInputFileSizeBytes(Long.valueOf(input.length()));
+            changed = true;
+        }
+        if (task.getDurationSeconds() == null || task.getDurationSeconds().longValue() <= 0L) {
+            Long duration = probeDurationSeconds(input);
+            if (duration != null && duration.longValue() > 0L) {
+                task.setDurationSeconds(duration);
+                changed = true;
+            }
+        }
+        if (task.getResolution() == null || task.getResolution().trim().isEmpty()) {
+            String resolution = probeResolution(input);
+            if (resolution != null && !resolution.trim().isEmpty()) {
+                task.setResolution(resolution);
+                changed = true;
+            }
+        }
+        if (changed) {
+            repository.updateConversionTask(task);
+        }
+    }
+
+    private void scheduleThumbnail(String id, File input, File outputDir) {
+        executor.submit(() -> {
+            String thumbnail = createThumbnail(input, outputDir, id);
+            if (thumbnail == null || thumbnail.trim().isEmpty()) {
+                return;
+            }
+            ConversionTask latest = repository.findConversionTask(id);
+            if (latest == null) {
+                return;
+            }
+            latest.setThumbnailPath(thumbnail);
+            repository.updateConversionTask(latest);
+            emit(latest);
+        });
     }
 
     private void addCodecOptions(List<String> command, String outputFormat) {
@@ -469,6 +559,96 @@ public class ConversionService {
                 process.destroyForcibly();
             }
             return null;
+        }
+    }
+
+    private String probeResolution(File file) {
+        if (file == null || !file.exists() || !file.isFile()) {
+            return null;
+        }
+        Process process = null;
+        try {
+            List<String> command = new ArrayList<String>();
+            command.add(ffprobeCommand);
+            command.add("-v");
+            command.add("error");
+            command.add("-select_streams");
+            command.add("v:0");
+            command.add("-show_entries");
+            command.add("stream=width,height");
+            command.add("-of");
+            command.add("csv=s=x:p=0");
+            command.add(file.getAbsolutePath());
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            String line;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                line = reader.readLine();
+            }
+            if (!process.waitFor(8, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0 || line == null || line.trim().isEmpty()) {
+                return null;
+            }
+            String resolution = line.trim().toLowerCase(Locale.ROOT);
+            return resolution.matches("\\d+x\\d+") ? resolution : null;
+        } catch (Exception ignored) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return null;
+        }
+    }
+
+    private String createThumbnail(File input, File outputDir, String id) {
+        if (input == null || !input.exists() || !input.isFile() || id == null || id.trim().isEmpty()) {
+            return null;
+        }
+        File thumbDir = new File(outputDir, ".thumbs");
+        if (!thumbDir.exists() && !thumbDir.mkdirs()) {
+            return null;
+        }
+        File thumbnail = new File(thumbDir, id + ".jpg");
+        if (thumbnail.exists() && thumbnail.isFile() && thumbnail.length() > 0L) {
+            return thumbnail.getAbsolutePath();
+        }
+        if (runThumbnailCommand(input, thumbnail, "00:00:01")) {
+            return thumbnail.getAbsolutePath();
+        }
+        return runThumbnailCommand(input, thumbnail, "00:00:00") ? thumbnail.getAbsolutePath() : null;
+    }
+
+    private boolean runThumbnailCommand(File input, File thumbnail, String seek) {
+        Process process = null;
+        try {
+            List<String> command = new ArrayList<String>();
+            command.add(ffmpegCommand);
+            command.add("-y");
+            command.add("-ss");
+            command.add(seek);
+            command.add("-i");
+            command.add(input.getAbsolutePath());
+            command.add("-frames:v");
+            command.add("1");
+            command.add("-vf");
+            command.add("scale=360:-1");
+            command.add(thumbnail.getAbsolutePath());
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            if (!process.waitFor(12, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0 && thumbnail.exists() && thumbnail.isFile() && thumbnail.length() > 0L;
+        } catch (Exception ignored) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return false;
         }
     }
 

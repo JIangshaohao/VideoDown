@@ -11,7 +11,10 @@ public class ConversionTask {
     private String status;
     private double progressPercent;
     private Long durationSeconds;
+    private Long inputFileSizeBytes;
     private Long fileSizeBytes;
+    private String resolution;
+    private String thumbnailPath;
     private String errorMessage;
     private String log;
     private Instant createdAt;
@@ -87,6 +90,30 @@ public class ConversionTask {
 
     public void setFileSizeBytes(Long fileSizeBytes) {
         this.fileSizeBytes = fileSizeBytes;
+    }
+
+    public Long getInputFileSizeBytes() {
+        return inputFileSizeBytes;
+    }
+
+    public void setInputFileSizeBytes(Long inputFileSizeBytes) {
+        this.inputFileSizeBytes = inputFileSizeBytes;
+    }
+
+    public String getResolution() {
+        return resolution;
+    }
+
+    public void setResolution(String resolution) {
+        this.resolution = resolution;
+    }
+
+    public String getThumbnailPath() {
+        return thumbnailPath;
+    }
+
+    public void setThumbnailPath(String thumbnailPath) {
+        this.thumbnailPath = thumbnailPath;
     }
 
     public String getErrorMessage() {
