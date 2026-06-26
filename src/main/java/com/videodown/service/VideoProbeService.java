@@ -56,6 +56,7 @@ public class VideoProbeService {
             probe.setTitle(text(root, "title"));
             probe.setThumbnail(text(root, "thumbnail"));
             probe.setUploader(text(root, "uploader"));
+            probe.setUploaderUrl(firstText(root, "uploader_url", "channel_url", "creator_url"));
             probe.setDurationSeconds(longValue(root, "duration"));
             probe.setResolutions(extractResolutions(root));
             probe.setFormats(extractFormats(root));
@@ -147,6 +148,16 @@ public class VideoProbeService {
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
         return value == null || value.isNull() ? null : value.asText();
+    }
+
+    private String firstText(JsonNode node, String... fields) {
+        for (String field : fields) {
+            String value = text(node, field);
+            if (value != null && !value.trim().isEmpty()) {
+                return value;
+            }
+        }
+        return null;
     }
 
     private Integer intValue(JsonNode node, String field) {

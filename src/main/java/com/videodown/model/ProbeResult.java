@@ -10,6 +10,7 @@ public class ProbeResult {
     private String thumbnail;
     private Long durationSeconds;
     private String uploader;
+    private String uploaderUrl;
     private List<String> resolutions = new ArrayList<String>();
     private List<FormatOption> formats = new ArrayList<FormatOption>();
     private List<String> subtitles = new ArrayList<String>();
@@ -68,6 +69,14 @@ public class ProbeResult {
 
     public void setUploader(String uploader) {
         this.uploader = uploader;
+    }
+
+    public String getUploaderUrl() {
+        return uploaderUrl;
+    }
+
+    public void setUploaderUrl(String uploaderUrl) {
+        this.uploaderUrl = uploaderUrl;
     }
 
     public List<FormatOption> getFormats() {

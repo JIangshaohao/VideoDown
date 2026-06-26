@@ -4,12 +4,18 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>VideoDown</title>
-    <link rel="stylesheet" href="/styles.css?v=20260625-ui2">
+    <link rel="stylesheet" href="/styles.css?v=20260626-polish1">
 </head>
 <body>
 <div class="shell">
     <aside class="sidebar">
         <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" role="img">
+                    <path d="M5 4.5A2.5 2.5 0 0 1 7.5 2h9A2.5 2.5 0 0 1 19 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 19.5v-15Z"/>
+                    <path d="M10 8.5v7l5-3.5-5-3.5Z"/>
+                </svg>
+            </div>
             <div class="brand-copy">
                 <div class="brand-title">VideoDown</div>
                 <div class="brand-subtitle">本地视频工具</div>
@@ -197,8 +203,12 @@
             <span>转码时尝试使用 GPU 加速</span>
         </label>
         <label class="check">
+            <input id="downloadNoPlaylist" type="checkbox" checked>
+            <span>只下载当前视频，不自动下载播放列表</span>
+        </label>
+        <label class="check">
             <input id="downloadThumbnail" type="checkbox">
-            <span>下载视频封面，并为视频与封面创建同名文件夹</span>
+            <span>同时下载封面（与视频保存在同一目录）</span>
         </label>
         <div class="modal-actions">
             <button class="secondary" id="probeBtn">解析链接</button>
@@ -235,21 +245,20 @@
             </label>
             <label class="field">
                 <span>并发数</span>
-                <input id="settingsConcurrency" type="number" min="1" max="3">
+                <select id="settingsConcurrency"></select>
+                <small class="field-hint" id="settingsConcurrencyHint"></small>
             </label>
         </div>
         <label class="check">
-            <input id="settingsNoPlaylist" type="checkbox">
-            <span>默认只下载单个视频，不自动下载播放列表</span>
-        </label>
-        <label class="check">
             <input id="settingsDownloadThumbnail" type="checkbox">
-            <span>默认下载视频封面，并为视频与封面创建同名文件夹</span>
+            <span>默认同时下载封面（与视频保存在同一目录）</span>
         </label>
         <div class="modal-actions">
             <button class="primary" id="saveSettings">保存设置</button>
+            <button class="secondary" id="updateDependencies">一键更新依赖</button>
         </div>
         <div class="hint" id="settingsHint"></div>
+        <pre class="dependency-log hidden" id="dependencyUpdateLog"></pre>
     </div>
 </div>
 
@@ -332,6 +341,6 @@
     </div>
 </div>
 
-<script src="/app.js?v=20260625-ui2"></script>
+<script src="/app.js?v=20260626-polish1"></script>
 </body>
 </html>

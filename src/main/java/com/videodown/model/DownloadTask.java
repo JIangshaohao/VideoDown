@@ -8,12 +8,14 @@ public class DownloadTask {
     private String platform;
     private String title;
     private String uploader;
+    private String uploaderUrl;
     private String selectedResolution;
     private String status;
     private double progressPercent;
     private String speed;
     private String eta;
     private String outputPath;
+    private String coverPath;
     private String errorMessage;
     private String log;
     private String saveDir;
@@ -21,6 +23,7 @@ public class DownloadTask {
     private String transcodeFormat;
     private boolean gpuAcceleration;
     private boolean downloadThumbnail;
+    private boolean noPlaylist;
     private Instant createdAt;
     private Instant finishedAt;
     private String fileName;
@@ -69,6 +72,14 @@ public class DownloadTask {
         this.uploader = uploader;
     }
 
+    public String getUploaderUrl() {
+        return uploaderUrl;
+    }
+
+    public void setUploaderUrl(String uploaderUrl) {
+        this.uploaderUrl = uploaderUrl;
+    }
+
     public String getSelectedResolution() {
         return selectedResolution;
     }
@@ -115,6 +126,14 @@ public class DownloadTask {
 
     public void setOutputPath(String outputPath) {
         this.outputPath = outputPath;
+    }
+
+    public String getCoverPath() {
+        return coverPath;
+    }
+
+    public void setCoverPath(String coverPath) {
+        this.coverPath = coverPath;
     }
 
     public String getErrorMessage() {
@@ -171,6 +190,14 @@ public class DownloadTask {
 
     public void setDownloadThumbnail(boolean downloadThumbnail) {
         this.downloadThumbnail = downloadThumbnail;
+    }
+
+    public boolean isNoPlaylist() {
+        return noPlaylist;
+    }
+
+    public void setNoPlaylist(boolean noPlaylist) {
+        this.noPlaylist = noPlaylist;
     }
 
     public Instant getCreatedAt() {

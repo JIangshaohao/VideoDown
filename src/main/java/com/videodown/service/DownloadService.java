@@ -102,6 +102,7 @@ public class DownloadService {
         task.setPlatform(platformService.normalize(platform));
         task.setTitle(title);
         task.setUploader(uploader);
+        task.setUploaderUrl(textOr(request.getUploaderUrl(), null));
         task.setSelectedResolution(resolution);
         task.setStatus("queued");
         task.setProgressPercent(0);
@@ -112,6 +113,7 @@ public class DownloadService {
         task.setTranscodeFormat(transcodeFormat);
         task.setGpuAcceleration(request.isGpuAcceleration());
         task.setDownloadThumbnail(request.isDownloadThumbnail());
+        task.setNoPlaylist(request.isNoPlaylist());
         task.setDurationSeconds(request.getDurationSeconds());
         task.setLog("");
         task.setCreatedAt(Instant.now());
@@ -177,11 +179,13 @@ public class DownloadService {
         request.setPlatform(old.getPlatform());
         request.setTitle(old.getTitle());
         request.setUploader(old.getUploader());
+        request.setUploaderUrl(old.getUploaderUrl());
         request.setSubtitleLanguage(old.getSubtitleLanguage());
         request.setTranscodeFormat(old.getTranscodeFormat());
         request.setDurationSeconds(old.getDurationSeconds());
         request.setGpuAcceleration(old.isGpuAcceleration());
         request.setDownloadThumbnail(old.isDownloadThumbnail());
+        request.setNoPlaylist(old.isNoPlaylist());
         return create(request);
     }
 
@@ -257,7 +261,13 @@ public class DownloadService {
             return;
         }
 
-        List<String> command = buildCommand(task, platformDir);
+        File coverDir = task.isDownloadThumbnail() ? platformDir : null;
+        if (coverDir != null && !coverDir.exists() && !coverDir.mkdirs()) {
+            fail(task, "无法创建封面目录: " + coverDir.getAbsolutePath());
+            return;
+        }
+
+        List<String> command = buildCommand(task, platformDir, coverDir);
         appendLog(task, "执行命令: " + printable(command));
         repository.updateTask(task);
         emit(task);
@@ -284,6 +294,7 @@ public class DownloadService {
                 task = repository.findTask(task.getId());
                 task = ensureResolutionPrefix(task);
                 hydrateFileInfo(task);
+                locateCoverPath(task);
                 task.setStatus("completed");
                 task.setProgressPercent(100);
                 task.setSpeed("-");
@@ -309,8 +320,7 @@ public class DownloadService {
         }
     }
 
-    private List<String> buildCommand(DownloadTask task, File platformDir) {
-        AppSettings settings = settingsService.getSettings();
+    private List<String> buildCommand(DownloadTask task, File platformDir, File coverDir) {
         List<String> command = new ArrayList<String>();
         command.add(ytDlpCommand);
         command.add("--js-runtimes");
@@ -331,11 +341,17 @@ public class DownloadService {
             command.add("--write-thumbnail");
             command.add("--convert-thumbnails");
             command.add("jpg");
+            if (coverDir != null) {
+                command.add("-P");
+                command.add("thumbnail:" + coverDir.getAbsolutePath());
+            }
         }
         addPostProcessing(command, task);
         addSubtitleOptions(command, task);
-        if (settings.isNoPlaylist()) {
+        if (task.isNoPlaylist()) {
             command.add("--no-playlist");
+        } else {
+            command.add("--yes-playlist");
         }
         command.add("-f");
         command.add(formatSelector(task.getSelectedResolution()));
@@ -348,11 +364,7 @@ public class DownloadService {
     }
 
     private String outputTemplate(DownloadTask task) {
-        String fileName = "%(upload_date)s - %(title)s [%(id)s].%(ext)s";
-        if (!task.isDownloadThumbnail()) {
-            return fileName;
-        }
-        return "%(upload_date)s - %(title)s [%(id)s]/" + fileName;
+        return "%(upload_date)s - %(title)s [%(id)s].%(ext)s";
     }
 
     private String formatSelector(String resolution) {
@@ -669,9 +681,68 @@ public class DownloadService {
                 shouldPersist = true;
             }
         }
+        String coverPath = locateCoverPath(task);
+        if (coverPath != null && !coverPath.equals(task.getCoverPath())) {
+            shouldPersist = true;
+        }
         if (shouldPersist) {
             repository.updateTask(task);
         }
+    }
+
+    private String locateCoverPath(DownloadTask task) {
+        if (task == null) {
+            return null;
+        }
+        if (task.getCoverPath() != null && !task.getCoverPath().trim().isEmpty()) {
+            File current = new File(task.getCoverPath());
+            if (current.exists() && current.isFile()) {
+                return current.getAbsolutePath();
+            }
+        }
+        File output = task.getOutputPath() == null ? null : new File(task.getOutputPath());
+        File outputDir = output == null ? null : output.getParentFile();
+        if (outputDir == null || !outputDir.exists() || !outputDir.isDirectory()) {
+            return null;
+        }
+        String marker = extractBracketId(task.getOutputPath());
+        List<File> folders = new ArrayList<File>();
+        folders.add(new File(outputDir, "cover"));
+        folders.add(outputDir);
+        for (File folder : folders) {
+            File cover = findCoverIn(folder, marker, output == null ? null : output.getName());
+            if (cover != null) {
+                task.setCoverPath(cover.getAbsolutePath());
+                return cover.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
+    private File findCoverIn(File folder, String marker, String outputFileName) {
+        if (folder == null || !folder.exists() || !folder.isDirectory()) {
+            return null;
+        }
+        File[] files = folder.listFiles();
+        if (files == null || files.length == 0) {
+            return null;
+        }
+        String base = baseName(outputFileName);
+        File best = null;
+        for (File file : files) {
+            if (!file.isFile() || !isImageFileName(file.getName())) {
+                continue;
+            }
+            String name = file.getName();
+            boolean markerMatch = marker != null && name.contains(marker);
+            boolean baseMatch = base != null && baseName(name).equalsIgnoreCase(base);
+            if (markerMatch || baseMatch) {
+                if (best == null || file.lastModified() > best.lastModified()) {
+                    best = file;
+                }
+            }
+        }
+        return best;
     }
 
     private File resolveOutputFile(DownloadTask task) {
@@ -719,6 +790,11 @@ public class DownloadService {
         String ext = extension(fileName);
         return "mp4".equals(ext) || "webm".equals(ext) || "mkv".equals(ext) || "mov".equals(ext) || "m4v".equals(ext) ||
                 "mp3".equals(ext) || "m4a".equals(ext) || "aac".equals(ext) || "wav".equals(ext) || "flac".equals(ext) || "ogg".equals(ext);
+    }
+
+    private boolean isImageFileName(String fileName) {
+        String ext = extension(fileName);
+        return "jpg".equals(ext) || "jpeg".equals(ext) || "png".equals(ext) || "webp".equals(ext);
     }
 
     private long fileLength(Path path) {
@@ -777,6 +853,14 @@ public class DownloadService {
             return "";
         }
         return fileName.substring(index + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private String baseName(String fileName) {
+        if (fileName == null || fileName.trim().isEmpty()) {
+            return null;
+        }
+        int index = fileName.lastIndexOf('.');
+        return index < 0 ? fileName : fileName.substring(0, index);
     }
 
     private String normalizeStatusGroup(String statusGroup) {
@@ -871,10 +955,26 @@ public class DownloadService {
                 throw new IllegalArgumentException("目标不是普通文件，已停止删除: " + outputPath);
             }
             Files.deleteIfExists(path);
+            deleteCoverFile(task);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("删除本地文件失败: " + e.getMessage());
+        }
+    }
+
+    private void deleteCoverFile(DownloadTask task) {
+        locateCoverPath(task);
+        if (task.getCoverPath() == null || task.getCoverPath().trim().isEmpty()) {
+            return;
+        }
+        try {
+            Path cover = new File(task.getCoverPath()).toPath();
+            if (Files.exists(cover) && Files.isRegularFile(cover)) {
+                Files.deleteIfExists(cover);
+            }
+        } catch (Exception ignored) {
+            // The video deletion should not fail just because a cover image is locked.
         }
     }
 

@@ -37,11 +37,21 @@ public class SettingsService {
         if (settings.getDefaultResolution() == null || settings.getDefaultResolution().trim().isEmpty()) {
             settings.setDefaultResolution("best");
         }
+        int limit = Math.max(1, maxConcurrencyLimit);
+        int recommended = recommendedConcurrency(limit);
         if (settings.getMaxConcurrency() < 1) {
-            settings.setMaxConcurrency(1);
+            settings.setMaxConcurrency(recommended);
         }
-        if (settings.getMaxConcurrency() > maxConcurrencyLimit) {
-            settings.setMaxConcurrency(maxConcurrencyLimit);
+        if (settings.getMaxConcurrency() > limit) {
+            settings.setMaxConcurrency(limit);
         }
+        settings.setMaxConcurrencyLimit(limit);
+        settings.setRecommendedConcurrency(recommended);
+    }
+
+    private int recommendedConcurrency(int limit) {
+        int processors = Runtime.getRuntime().availableProcessors();
+        int recommended = Math.max(1, processors / 2);
+        return Math.max(1, Math.min(limit, recommended));
     }
 }

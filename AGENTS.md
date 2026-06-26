@@ -1,0 +1,144 @@
+# AGENTS.md
+
+本文件是给 Codex/协作代理使用的项目说明。修改本项目代码前先阅读这里；每次完成值得记录的代码更新后，也要把新的约定、坑点或架构变化补充到本文末尾的“维护记录”。
+
+## 回复与协作习惯
+
+- 除非用户明确要求翻译或使用其他语言，回复尽量使用中文；技术名词、类名、命令和 API 名称可保留英文。
+- 先读现有代码再改动，保持当前架构和代码风格，不做无关重构。
+- 当前项目面向 Windows 本地运行，命令示例优先使用 PowerShell/Windows 路径。
+- 工作区可能存在用户未提交改动；不要回滚或格式化无关文件。
+- 修改代码后，如果产生了新的约定、限制、运行方式、数据库字段、重要设计取舍或已知坑点，顺手更新本文件的“维护记录”。
+
+## 项目概览
+
+VideoDown 是一个本地运行的 Java 网页版视频下载与转换工具：
+
+- 后端：Spring Boot 2.7.x，Java 8，Maven 构建。
+- 前端：`src/main/resources/static` 下的原生 HTML/CSS/JavaScript，无前端构建链。
+- 数据库：默认 H2 文件库 `data/videodown.mv.db`，另有 MySQL 5.6 profile。
+- 外部工具：通过进程调用 `yt-dlp`、`ffmpeg`、`ffprobe`，并配置 Node runtime 给 yt-dlp 解析部分页面。
+- 默认服务：`http://127.0.0.1:18080`。
+
+主要能力：
+
+- 粘贴视频链接并用 yt-dlp 解析视频信息、平台、标题、清晰度、字幕等。
+- 创建下载任务，按平台目录保存，支持队列、取消、重试、删除、批量删除。
+- 通过 SSE 推送下载和转换任务进度。
+- 下载完成后记录视频库信息。
+- 本地视频转换，支持选择文件/文件夹、批量队列、缩略图和输出到 `downloads/converted`。
+- 本地目录浏览、打开文件位置和媒体预览。
+
+## 目录结构
+
+- `pom.xml`：Spring Boot/Maven 配置，Java 版本为 1.8。
+- `src/main/java/com/videodown/VideoDownApplication.java`：应用入口。
+- `src/main/java/com/videodown/controller`：REST API 控制器与统一异常处理。
+- `src/main/java/com/videodown/service`：核心业务逻辑、任务调度、外部命令调用、文件系统操作。
+- `src/main/java/com/videodown/repo/AppRepository.java`：JdbcTemplate 数据访问、建表、轻量迁移和 row mapper。
+- `src/main/java/com/videodown/model`：普通 Java Bean/DTO，使用 getter/setter，不使用 Lombok。
+- `src/main/resources/static/index.html`：单页静态 UI。
+- `src/main/resources/static/app.js`：前端状态、事件绑定、API 调用、渲染逻辑。
+- `src/main/resources/static/styles.css`：完整 UI 样式和响应式布局。
+- `src/main/resources/application.yml`：默认 H2 配置和外部命令路径。
+- `src/main/resources/application-mysql.yml`：MySQL profile 配置。
+- `sql/mysql-init.sql`：MySQL 初始化脚本。
+- `start.bat`、`start-mysql.bat`：Windows 启动脚本。
+- `downloads/`、`data/`、`target/`、`*.log`：本地运行产物，通常不要纳入代码改动。
+
+## 后端架构约定
+
+- Controller 尽量保持薄层，只做 HTTP 映射、参数接收和调用 service。
+- Service 承担业务编排，包括校验、队列、并发控制、进程生命周期、日志、SSE 推送和文件系统操作。
+- Repository 集中处理 SQL、建表、轻量 schema 迁移、数据映射和设置持久化。
+- Model 类保持简单 POJO，字段私有，显式 getter/setter。
+- 使用构造器注入依赖；配置值使用 `@Value`。
+- 异常主要抛 `IllegalArgumentException`，由 `ApiExceptionHandler` 转成 JSON 错误响应。
+- 下载任务状态主要包括 `queued`、`running`、`completed`、`failed`、`canceled`；转换任务沿用同一套状态语义。
+- SSE 使用 `SseEmitter`，事件名为 `task`，任务完成/失败/取消后前端会关闭订阅并刷新列表。
+
+## 数据库与迁移约定
+
+- 当前项目没有 Flyway/Liquibase，schema 在 `AppRepository.init()` 中通过 `CREATE TABLE IF NOT EXISTS` 和 `ensureColumn()` 维护。
+- 新增持久化字段时，需要同步：
+  - 建表 SQL。
+  - `ensureColumn()` 轻量迁移。
+  - insert/update SQL。
+  - RowMapper。
+  - 对应 model getter/setter。
+  - 前端展示或请求 payload。
+- 默认设置写入 `settings` 表，缺省值由 `insertSettingIfMissing()` 维护。
+- H2 与 MySQL 都要考虑，SQL 尽量使用两者兼容的简单写法。
+
+## 外部命令约定
+
+- `yt-dlp`、`ffmpeg`、`ffprobe` 都通过 `ProcessBuilder` 调用，不走 shell 字符串拼接。
+- 命令参数使用 `List<String>` 构建，避免手写转义问题。
+- 读取外部命令输出时使用 UTF-8。
+- 运行中的进程必须放入 `processes` map，取消、失败和应用关闭时要清理/销毁。
+- 长时间探测命令需要设置超时，避免 UI 卡在等待状态。
+- 输出日志会保存在任务字段里，并限制长度到约 40000 字符。
+
+## 前端约定
+
+- 前端是原生单页应用，不引入构建工具时不要新增 npm 依赖。
+- 全局状态集中在 `state` 对象；API 调用统一走 `api()`。
+- UI 渲染主要通过 `innerHTML` 拼接模板，插入用户/外部数据前必须使用 `escapeHtml()` 或 `escapeAttr()`。
+- 新增按钮、弹窗、列表项时，事件绑定放在对应 render 或 `bindEvents()` 附近，保持现有结构。
+- 下载和转换进度通过 EventSource 订阅后更新内存状态并重新渲染。
+- CSS 使用全局变量、普通 class、响应式 media query；保持轻量的蓝白工作台风格。
+- 修改中文 UI 文案时注意文件编码，避免把现有中文保存成乱码。
+
+## 代码风格
+
+- Java 保持 Java 8 兼容：不要使用 `var`、record、switch expression、Stream.toList() 等较新语法。
+- 集合实例化沿用显式泛型写法，如 `new ArrayList<String>()`。
+- 命名直接表达业务含义，如 `DownloadService`、`ConversionTask`、`selectedResolution`。
+- 私有 helper 放在同一类内，优先小函数拆分复杂流程。
+- 注释保持克制，只解释不明显的兼容、迁移、安全或外部工具行为。
+- 保持 Windows 路径兼容，同时尽量使用 `File`/`Path` API 处理路径。
+- 删除本地文件前必须校验路径和任务状态，避免误删目录或运行中的任务产物。
+
+## 常用命令
+
+```powershell
+# 构建
+mvn clean package
+
+# 运行默认 H2 配置
+java -jar target\videodown-0.1.0.jar
+
+# 运行 MySQL profile
+java -jar target\videodown-0.1.0.jar --spring.profiles.active=mysql
+
+# 也可以使用启动脚本
+.\start.bat
+.\start-mysql.bat
+```
+
+## 验证建议
+
+- 只改文档时无需构建；说明最终没有运行构建即可。
+- 改 Java 后至少运行 `mvn test` 或 `mvn clean package`。当前项目未看到独立测试目录时，`mvn clean package` 是主要回归检查。
+- 改下载/解析逻辑时，手动验证一次：
+  - `/api/system/status` 能识别 yt-dlp/ffmpeg。
+  - 单链接解析。
+  - 创建下载任务。
+  - SSE 进度更新。
+  - 取消/重试/删除路径。
+- 改转换逻辑时，手动验证文件选择、队列启动、进度、输出路径和删除转换文件。
+- 改前端 UI 时，打开 `http://127.0.0.1:18080` 做桌面和窄屏检查，确认按钮、弹窗、列表、详情栏没有文字溢出或遮挡。
+
+## 已知注意事项
+
+- `application.yml` 当前写死了 `app.js-runtime: E:/WorkSoft/nvm/nodejs/node.exe`，换机器可能需要调整。
+- 默认数据库和下载目录是本地状态，不要把 `data/`、`downloads/`、`target/` 或日志文件作为功能改动提交。
+- 部分命令输出、日志或 UI 文案含中文，编辑时必须保持 UTF-8；如果发现乱码，先确认实际文件编码和显示环境，不要顺手大范围改文案。
+- MySQL profile 中可能包含本机账号密码示例，避免在说明、提交或日志中扩大暴露。
+
+## 维护记录
+
+- 2026-06-25：新增本文件，记录当前 Spring Boot + 原生静态前端 + H2/MySQL + yt-dlp/ffmpeg 的项目结构、代码风格和后续维护规则。
+- 2026-06-26：依赖更新命令输出改为优先 UTF-8、失败回退系统编码，并过滤 winget 进度噪声；播放列表、封面下载改为单次下载任务参数并持久化，封面勾选时与视频同目录保存；设置页并发数改为按设备推荐并受 `app.max-concurrency-limit` 控制的下拉选项。
+- 2026-06-26：显式配置 Maven compiler 使用 UTF-8，并新增 `.editorconfig` 固定源码编码，避免 Windows/IDEA 环境按系统编码编译中文字符串导致运行日志或 API 文案乱码。
+- 2026-06-26：新增 `download_tasks.no_playlist` 轻量迁移会把旧任务空值补为 TRUE，避免重试旧任务时误按播放列表下载。

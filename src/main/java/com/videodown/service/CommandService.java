@@ -2,11 +2,12 @@ package com.videodown.service;
 
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.Charset;
-import java.util.ArrayList;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -63,7 +64,7 @@ public class CommandService {
 
     private static class StreamCollector implements Runnable {
         private final InputStream inputStream;
-        private final List<String> lines = new ArrayList<String>();
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         StreamCollector(InputStream inputStream) {
             this.inputStream = inputStream;
@@ -71,11 +72,12 @@ public class CommandService {
 
         @Override
         public void run() {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, Charset.defaultCharset()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    synchronized (lines) {
-                        lines.add(line);
+            byte[] buffer = new byte[4096];
+            try {
+                int read;
+                while ((read = inputStream.read(buffer)) >= 0) {
+                    synchronized (output) {
+                        output.write(buffer, 0, read);
                     }
                 }
             } catch (Exception ignored) {
@@ -83,12 +85,20 @@ public class CommandService {
         }
 
         String getOutput() {
-            synchronized (lines) {
-                StringBuilder builder = new StringBuilder();
-                for (String line : lines) {
-                    builder.append(line).append(System.lineSeparator());
+            synchronized (output) {
+                byte[] bytes = output.toByteArray();
+                if (bytes.length == 0) {
+                    return "";
                 }
-                return builder.toString();
+                try {
+                    return StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(java.nio.ByteBuffer.wrap(bytes))
+                            .toString();
+                } catch (CharacterCodingException ignored) {
+                    return new String(bytes, Charset.defaultCharset());
+                }
             }
         }
     }

@@ -4,6 +4,8 @@ public class AppSettings {
     private String downloadDir;
     private String defaultResolution;
     private int maxConcurrency;
+    private int maxConcurrencyLimit;
+    private int recommendedConcurrency;
     private boolean noPlaylist;
     private boolean downloadThumbnail;
 
@@ -29,6 +31,22 @@ public class AppSettings {
 
     public void setMaxConcurrency(int maxConcurrency) {
         this.maxConcurrency = maxConcurrency;
+    }
+
+    public int getMaxConcurrencyLimit() {
+        return maxConcurrencyLimit;
+    }
+
+    public void setMaxConcurrencyLimit(int maxConcurrencyLimit) {
+        this.maxConcurrencyLimit = maxConcurrencyLimit;
+    }
+
+    public int getRecommendedConcurrency() {
+        return recommendedConcurrency;
+    }
+
+    public void setRecommendedConcurrency(int recommendedConcurrency) {
+        this.recommendedConcurrency = recommendedConcurrency;
     }
 
     public boolean isNoPlaylist() {

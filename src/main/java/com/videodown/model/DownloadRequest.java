@@ -7,11 +7,13 @@ public class DownloadRequest {
     private String platform;
     private String title;
     private String uploader;
+    private String uploaderUrl;
     private String subtitleLanguage;
     private String transcodeFormat;
     private Long durationSeconds;
     private boolean gpuAcceleration;
     private boolean downloadThumbnail;
+    private boolean noPlaylist;
 
     public String getUrl() {
         return url;
@@ -61,6 +63,14 @@ public class DownloadRequest {
         this.uploader = uploader;
     }
 
+    public String getUploaderUrl() {
+        return uploaderUrl;
+    }
+
+    public void setUploaderUrl(String uploaderUrl) {
+        this.uploaderUrl = uploaderUrl;
+    }
+
     public String getSubtitleLanguage() {
         return subtitleLanguage;
     }
@@ -99,5 +109,13 @@ public class DownloadRequest {
 
     public void setDownloadThumbnail(boolean downloadThumbnail) {
         this.downloadThumbnail = downloadThumbnail;
+    }
+
+    public boolean isNoPlaylist() {
+        return noPlaylist;
+    }
+
+    public void setNoPlaylist(boolean noPlaylist) {
+        this.noPlaylist = noPlaylist;
     }
 }

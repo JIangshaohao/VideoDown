@@ -79,6 +79,7 @@ function bindEvents() {
     document.getElementById('startDownload').addEventListener('click', startDownload);
     document.getElementById('urlInput').addEventListener('input', updatePasteMode);
     document.getElementById('saveSettings').addEventListener('click', saveSettings);
+    document.getElementById('updateDependencies').addEventListener('click', updateDependencies);
     document.getElementById('searchInput').addEventListener('keydown', event => {
         if (event.key === 'Enter') {
             state.selectedTaskId = null;
@@ -161,8 +162,8 @@ function switchView(view) {
 
 function renderPlatforms() {
     const grid = document.getElementById('platformGrid');
-    const visible = state.platformsExpanded ? platforms : platforms.slice(0, 6);
-    grid.innerHTML = visible.map(([name, cls]) => `
+    grid.classList.toggle('expanded', state.platformsExpanded);
+    grid.innerHTML = platforms.map(([name, cls]) => `
         <span class="platform-chip ${cls}">${escapeHtml(name)}</span>
     `).join('');
     const toggle = document.getElementById('togglePlatforms');
@@ -192,8 +193,8 @@ async function loadSettings() {
     document.getElementById('downloadDirInput').value = state.settings.downloadDir;
     document.getElementById('settingsDir').value = state.settings.downloadDir;
     document.getElementById('settingsResolution').value = state.settings.defaultResolution || 'best';
-    document.getElementById('settingsConcurrency').value = state.settings.maxConcurrency || 1;
-    document.getElementById('settingsNoPlaylist').checked = !!state.settings.noPlaylist;
+    renderConcurrencySelect(state.settings);
+    document.getElementById('settingsConcurrency').value = String(state.settings.maxConcurrency || state.settings.recommendedConcurrency || 1);
     document.getElementById('settingsDownloadThumbnail').checked = !!state.settings.downloadThumbnail;
     await Promise.all([loadSaveInfo('global'), loadSaveInfo('download')]);
 }
@@ -203,7 +204,7 @@ async function saveSettings() {
         downloadDir: document.getElementById('settingsDir').value,
         defaultResolution: document.getElementById('settingsResolution').value,
         maxConcurrency: Number(document.getElementById('settingsConcurrency').value || 1),
-        noPlaylist: document.getElementById('settingsNoPlaylist').checked,
+        noPlaylist: state.settings ? !!state.settings.noPlaylist : true,
         downloadThumbnail: document.getElementById('settingsDownloadThumbnail').checked
     };
     try {
@@ -217,6 +218,40 @@ async function saveSettings() {
     } catch (error) {
         document.getElementById('settingsHint').textContent = error.message;
     }
+}
+
+async function updateDependencies() {
+    const button = document.getElementById('updateDependencies');
+    const log = document.getElementById('dependencyUpdateLog');
+    button.disabled = true;
+    log.classList.remove('hidden');
+    log.textContent = '正在更新 yt-dlp / ffmpeg，请稍候...';
+    try {
+        const result = await api('/api/system/update-dependencies', {method: 'POST'});
+        log.textContent = [
+            `更新前: ${result.beforeStatus || '-'}`,
+            `更新后: ${result.afterStatus || '-'}`,
+            '',
+            result.log || '没有输出日志'
+        ].join('\n');
+        await loadStatus();
+    } catch (error) {
+        log.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function renderConcurrencySelect(settings) {
+    const select = document.getElementById('settingsConcurrency');
+    const limit = Math.max(1, Number(settings.maxConcurrencyLimit || 3));
+    const recommended = Math.max(1, Math.min(limit, Number(settings.recommendedConcurrency || 1)));
+    select.innerHTML = Array.from({length: limit}, (_, index) => {
+        const value = index + 1;
+        const label = value === recommended ? `${value}（推荐）` : String(value);
+        return `<option value="${value}">${label}</option>`;
+    }).join('');
+    document.getElementById('settingsConcurrencyHint').textContent = `根据当前设备推荐 ${recommended}，上限 ${limit}`;
 }
 
 async function loadTasks() {
@@ -379,13 +414,9 @@ function selectTask(id) {
 function taskThumbHtml(task) {
     const title = escapeAttr(task.title || task.url || '视频封面');
     const poster = mediaUrl(thumbnailPath(task));
-    const media = mediaUrl(task.outputPath || '');
     const fallback = `<div class="task-thumb-fallback">${escapeHtml((task.platform || extensionFromPath(task.outputPath) || 'VID').slice(0, 3).toUpperCase())}</div>`;
     if (poster) {
-        return `<div class="task-thumb"><img src="${escapeAttr(poster)}" alt="${title}" onerror="this.replaceWith(this.nextElementSibling)">${media && isVideoPath(task.outputPath || '') ? `<video muted preload="metadata" src="${escapeAttr(media)}"></video>` : fallback}</div>`;
-    }
-    if (media && isVideoPath(task.outputPath || '')) {
-        return `<div class="task-thumb"><video muted preload="metadata" src="${escapeAttr(media)}"></video></div>`;
+        return `<div class="task-thumb"><img src="${escapeAttr(poster)}" alt="${title}" onerror="this.replaceWith(this.nextElementSibling)">${fallback}</div>`;
     }
     return `<div class="task-thumb">${fallback}</div>`;
 }
@@ -414,7 +445,7 @@ function renderTaskDetail() {
             <div class="detail-group">
                 <h3>任务信息</h3>
                 ${detailRow('来源', source)}
-                ${task.uploader ? detailRow('上传者', task.uploader) : ''}
+                ${task.uploader ? uploaderDetailRow(task) : ''}
                 ${detailRow('提取器', task.platform || '未记录')}
                 ${detailRow('分辨率', formatResolutionDisplay(task.selectedResolution || 'best'))}
                 ${detailRow('格式', extension || '未记录')}
@@ -425,6 +456,7 @@ function renderTaskDetail() {
                 <h3>下载信息</h3>
                 ${detailRow('创建时间', formatDateTime(task.createdAt))}
                 ${detailRow('更新时间', formatDateTime(updatedAt))}
+                ${detailRow('下载耗时', formatElapsed(task.createdAt, updatedAt))}
                 ${detailRow('URL', compactUrl(task.url), task.url)}
             </div>
             <div class="detail-group">
@@ -443,8 +475,10 @@ function previewHtml(task) {
     const poster = mediaUrl(thumbnailPath(task));
     const status = `<span class="preview-status">${escapeHtml(statusText(task.status))}</span>`;
     if (media && isVideoPath(outputPath)) {
-        const posterAttr = poster ? ` poster="${escapeAttr(poster)}"` : '';
-        return `<div class="preview-media"><video controls preload="metadata" src="${escapeAttr(media)}"${posterAttr}></video>${status}</div>`;
+        const content = poster
+            ? `<img src="${escapeAttr(poster)}" alt="视频封面" onerror="this.replaceWith(this.nextElementSibling)"><div class="preview-placeholder">暂无视频封面</div>`
+            : '<div class="preview-placeholder">暂无视频封面</div>';
+        return `<div class="preview-media">${content}<button class="preview-open-player" data-open-player="${escapeAttr(outputPath)}">系统播放器</button>${status}</div>`;
     }
     if (media && isAudioPath(outputPath)) {
         return `<div class="preview-media"><audio controls preload="metadata" src="${escapeAttr(media)}"></audio>${status}</div>`;
@@ -468,6 +502,22 @@ function detailRow(label, value, copyValue, wrap) {
     `;
 }
 
+function uploaderDetailRow(task) {
+    const name = task.uploader || '未记录';
+    const url = task.uploaderUrl || '';
+    const value = url
+        ? `<a class="detail-link" href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(url)}">${escapeHtml(name)}</a>`
+        : escapeHtml(name);
+    const copy = url ? `<button class="detail-copy" data-copy="${escapeAttr(url)}" title="复制作者主页">⧉</button>` : '';
+    return `
+        <div class="detail-row">
+            <span class="detail-label">上传者</span>
+            <span class="detail-value" title="${escapeAttr(name)}">${value}</span>
+            ${copy}
+        </div>
+    `;
+}
+
 function bindDetailCopyButtons(root) {
     root.querySelectorAll('[data-copy]').forEach(button => {
         button.addEventListener('click', async event => {
@@ -480,6 +530,12 @@ function bindDetailCopyButtons(root) {
                 button.textContent = '!';
                 setTimeout(() => button.textContent = '⧉', 900);
             }
+        });
+    });
+    root.querySelectorAll('[data-open-player]').forEach(button => {
+        button.addEventListener('click', event => {
+            event.stopPropagation();
+            openSystemPlayer(button.dataset.openPlayer);
         });
     });
 }
@@ -562,6 +618,7 @@ function prepareDownloadModal(task) {
     resetResolutionSelect([task && task.selectedResolution ? task.selectedResolution : 'best']);
     document.getElementById('transcodeSelect').value = task && task.transcodeFormat ? task.transcodeFormat : 'none';
     document.getElementById('gpuAcceleration').checked = !!(task && task.gpuAcceleration);
+    document.getElementById('downloadNoPlaylist').checked = task ? !!task.noPlaylist : !(state.settings && state.settings.noPlaylist === false);
     document.getElementById('downloadThumbnail').checked = task ? !!task.downloadThumbnail : !!(state.settings && state.settings.downloadThumbnail);
 }
 
@@ -689,6 +746,7 @@ async function startDownload() {
                     platform: state.probe && state.probe.platform,
                     title: state.probe && state.probe.title,
                     uploader: state.probe && state.probe.uploader,
+                    uploaderUrl: state.probe && state.probe.uploaderUrl,
                     durationSeconds: state.probe && state.probe.durationSeconds
                 })
             });
@@ -711,7 +769,8 @@ function downloadOptions() {
         subtitleLanguage: 'none',
         transcodeFormat: document.getElementById('transcodeSelect').value,
         gpuAcceleration: document.getElementById('gpuAcceleration').checked,
-        downloadThumbnail: document.getElementById('downloadThumbnail').checked
+        downloadThumbnail: document.getElementById('downloadThumbnail').checked,
+        noPlaylist: document.getElementById('downloadNoPlaylist').checked
     };
 }
 
@@ -730,6 +789,18 @@ async function openLocation(task) {
         });
     } catch (error) {
         await copyPathToClipboard(folder || task.outputPath || task.saveDir || '');
+    }
+}
+
+async function openSystemPlayer(path) {
+    if (!path) return;
+    try {
+        await api('/api/files/open-file', {
+            method: 'POST',
+            body: JSON.stringify({path})
+        });
+    } catch (error) {
+        await copyPathToClipboard(path);
     }
 }
 
@@ -1365,10 +1436,7 @@ function mediaUrl(path) {
 }
 
 function thumbnailPath(task) {
-    const outputPath = task && task.outputPath ? task.outputPath : '';
-    if (!outputPath) return '';
-    const dot = outputPath.lastIndexOf('.');
-    return dot >= 0 ? outputPath.slice(0, dot) + '.jpg' : outputPath + '.jpg';
+    return task && task.coverPath ? task.coverPath : '';
 }
 
 function isVideoPath(path) {
@@ -1469,6 +1537,16 @@ function formatDuration(seconds) {
     const minutes = Math.floor((value % 3600) / 60);
     const rest = Math.floor(value % 60);
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
+}
+
+function formatElapsed(start, end) {
+    if (!start || !end) return '未记录';
+    const startedAt = new Date(start).getTime();
+    const endedAt = new Date(end).getTime();
+    if (Number.isNaN(startedAt) || Number.isNaN(endedAt) || endedAt < startedAt) {
+        return '未记录';
+    }
+    return formatDuration(Math.max(1, Math.round((endedAt - startedAt) / 1000)));
 }
 
 function formatBytes(bytes) {
