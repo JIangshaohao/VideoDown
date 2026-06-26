@@ -59,8 +59,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 
 .sidebar {
     background:
-            linear-gradient(180deg, rgba(255, 255, 255, .86), rgba(238, 247, 255, .78)),
-            radial-gradient(circle at 20% 0%, rgba(31, 122, 215, .22), transparent 32%),
+            linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(236, 246, 255, .82)),
             #edf5fb;
     border-right: 1px solid rgba(188, 211, 230, .72);
     position: sticky;
@@ -70,28 +69,24 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .brand {
-    margin: 12px 10px 16px;
-    padding: 12px 10px;
+    margin: 14px 12px 18px;
+    padding: 10px 4px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    justify-content: center;
+    gap: 10px;
     min-width: 0;
-    border: 1px solid rgba(188, 214, 235, .78);
-    border-radius: 16px;
-    background: rgba(255, 255, 255, .72);
-    box-shadow: 0 14px 32px rgba(32, 83, 130, .12);
-    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(188, 214, 235, .72);
 }
 
 .brand-mark {
-    width: 38px;
-    height: 38px;
+    width: 42px;
+    height: 42px;
     flex: 0 0 auto;
     display: grid;
     place-items: center;
-    border-radius: 12px;
-    background: linear-gradient(145deg, #1687ff, #67d2ff);
+    border-radius: 14px;
+    background: #1687ff;
     color: #fff;
     box-shadow: 0 10px 24px rgba(22, 135, 255, .28);
 }
@@ -110,7 +105,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .brand-title {
-    font-size: 21px;
+    font-size: 20px;
     font-weight: 800;
     line-height: 1.25;
     white-space: nowrap;
@@ -122,15 +117,15 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     font-weight: 700;
     margin-top: 4px;
     white-space: nowrap;
-    font-size: 13px;
+    font-size: 12px;
 }
 
 .nav-toggle {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     flex: 0 0 auto;
     border: 1px solid rgba(192, 212, 230, .82);
-    border-radius: 10px;
+    border-radius: 12px;
     background: rgba(255, 255, 255, .84);
     color: #31506f;
     cursor: pointer;
@@ -156,19 +151,21 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 
 .nav {
     display: grid;
-    gap: 10px;
-    padding: 4px 10px 0;
+    gap: 8px;
+    padding: 4px 12px 0;
 }
 
 .nav-item {
     border: 1px solid transparent;
-    border-radius: 18px;
+    border-radius: 14px;
     background: transparent;
     color: #505962;
     display: grid;
-    justify-items: center;
-    gap: 8px;
-    padding: 10px 8px;
+    grid-template-columns: 48px minmax(0, 1fr);
+    align-items: center;
+    justify-items: start;
+    gap: 10px;
+    padding: 10px;
     cursor: pointer;
     transition: color .18s ease, transform .18s ease;
 }
@@ -181,12 +178,12 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .nav-item span {
-    width: 72px;
-    height: 72px;
-    border-radius: 18px;
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
     display: grid;
     place-items: center;
-    font-size: 34px;
+    font-size: 25px;
     transition: background .18s ease, box-shadow .18s ease;
 }
 
@@ -198,8 +195,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .nav-item b {
-    font-weight: 500;
-    font-size: 17px;
+    font-weight: 700;
+    font-size: 15px;
 }
 
 .nav-item.active {
@@ -210,7 +207,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .nav-item.active span {
-    background: linear-gradient(145deg, #d9efff, #bfe1fb);
+    background: #dff0ff;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .75);
 }
 
@@ -248,9 +245,10 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .toolbar-left[data-toolbar-view="convert"] {
     padding: 6px;
     border: 1px solid #e4edf6;
-    border-radius: 18px;
+    border-radius: 14px;
     background: #f8fbfe;
     box-shadow: 0 10px 26px rgba(28, 41, 56, .05);
+    gap: 8px;
 }
 
 .toolbar-group.hidden {
@@ -273,7 +271,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .add-menu .primary:not(.split) {
-    border-radius: 14px 8px 8px 14px;
+    border-radius: 12px 0 0 12px;
 }
 
 .primary:hover {
@@ -294,7 +292,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     width: 44px;
     padding-left: 0;
     padding-right: 0;
-    border-radius: 8px 14px 14px 8px;
+    border-left: 1px solid rgba(255, 255, 255, .35);
+    border-radius: 0 12px 12px 0;
     box-shadow: 0 10px 22px rgba(31, 122, 215, .14);
 }
 
@@ -302,7 +301,13 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 0;
+    border-radius: 12px;
+    box-shadow: 0 10px 22px rgba(31, 122, 215, .16);
+}
+
+.add-menu .primary {
+    box-shadow: none;
 }
 
 .add-dropdown {
@@ -1213,6 +1218,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     height: 100%;
     display: block;
     object-fit: cover;
+}
+
+.conversion-thumb img + .conversion-thumb-fallback,
+.conversion-thumb video + .conversion-thumb-fallback {
+    display: none;
 }
 
 .conversion-thumb-fallback {

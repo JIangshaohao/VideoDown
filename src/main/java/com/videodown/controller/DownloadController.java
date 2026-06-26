@@ -37,8 +37,8 @@ public class DownloadController {
     }
 
     @PostMapping
-    public DownloadTask create(@RequestBody DownloadRequest request) {
-        return downloadService.create(request);
+    public List<DownloadTask> create(@RequestBody DownloadRequest request) {
+        return downloadService.createBatch(request);
     }
 
     @GetMapping("/{id}/events")

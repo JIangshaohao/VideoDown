@@ -1,5 +1,7 @@
 package com.videodown.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.videodown.model.AppSettings;
 import com.videodown.model.DownloadListResponse;
 import com.videodown.model.DownloadRequest;
@@ -17,9 +19,11 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -51,6 +55,8 @@ public class DownloadService {
     private final Map<String, Integer> detectedHeights = new ConcurrentHashMap<String, Integer>();
     private final Object schedulerLock = new Object();
     private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%.*?(?: at\\s+(.+?))?(?: ETA\\s+([^\\s]+))?$");
+    private static final int MAX_PLAYLIST_TASKS = 200;
+    private static final int MAX_SAFE_NAME_LENGTH = 96;
     private int activeCount = 0;
 
     @Value("${app.yt-dlp-command:yt-dlp}")
@@ -62,10 +68,16 @@ public class DownloadService {
     @Value("${app.ffprobe-command:ffprobe}")
     private String ffprobeCommand;
 
-    public DownloadService(AppRepository repository, SettingsService settingsService, PlatformService platformService) {
+    private final CommandService commandService;
+    private final ObjectMapper objectMapper;
+
+    public DownloadService(AppRepository repository, SettingsService settingsService, PlatformService platformService,
+                           CommandService commandService, ObjectMapper objectMapper) {
         this.repository = repository;
         this.settingsService = settingsService;
         this.platformService = platformService;
+        this.commandService = commandService;
+        this.objectMapper = objectMapper;
     }
 
     @PostConstruct
@@ -85,6 +97,28 @@ public class DownloadService {
     }
 
     public DownloadTask create(DownloadRequest request) {
+        return createSingle(request);
+    }
+
+    public List<DownloadTask> createBatch(DownloadRequest request) {
+        if (request == null || request.isNoPlaylist()) {
+            List<DownloadTask> tasks = new ArrayList<DownloadTask>();
+            tasks.add(createSingle(request));
+            return tasks;
+        }
+        List<DownloadRequest> playlistRequests = expandPlaylist(request);
+        if (playlistRequests.isEmpty()) {
+            playlistRequests.add(copyRequest(request, request.getUrl(), request.getTitle(), request.getPlatform(), request.getDurationSeconds()));
+        }
+        List<DownloadTask> tasks = new ArrayList<DownloadTask>();
+        for (DownloadRequest item : playlistRequests) {
+            item.setNoPlaylist(true);
+            tasks.add(createSingle(item));
+        }
+        return tasks;
+    }
+
+    private DownloadTask createSingle(DownloadRequest request) {
         if (request.getUrl() == null || request.getUrl().trim().isEmpty()) {
             throw new IllegalArgumentException("URL 不能为空");
         }
@@ -261,13 +295,18 @@ public class DownloadService {
             return;
         }
 
-        File coverDir = task.isDownloadThumbnail() ? platformDir : null;
-        if (coverDir != null && !coverDir.exists() && !coverDir.mkdirs()) {
+        File coverDir = new File(platformDir, "cover");
+        if (!coverDir.exists() && !coverDir.mkdirs()) {
             fail(task, "无法创建封面目录: " + coverDir.getAbsolutePath());
             return;
         }
+        File videoDir = task.isDownloadThumbnail() ? uniqueVideoDirectory(platformDir, task.getTitle()) : platformDir;
+        if (!videoDir.exists() && !videoDir.mkdirs()) {
+            fail(task, "无法创建视频目录: " + videoDir.getAbsolutePath());
+            return;
+        }
 
-        List<String> command = buildCommand(task, platformDir, coverDir);
+        List<String> command = buildCommand(task, videoDir, coverDir);
         appendLog(task, "执行命令: " + printable(command));
         repository.updateTask(task);
         emit(task);
@@ -295,6 +334,7 @@ public class DownloadService {
                 task = ensureResolutionPrefix(task);
                 hydrateFileInfo(task);
                 locateCoverPath(task);
+                copyCoverToVideoFolder(task);
                 task.setStatus("completed");
                 task.setProgressPercent(100);
                 task.setSpeed("-");
@@ -320,7 +360,7 @@ public class DownloadService {
         }
     }
 
-    private List<String> buildCommand(DownloadTask task, File platformDir, File coverDir) {
+    private List<String> buildCommand(DownloadTask task, File videoDir, File coverDir) {
         List<String> command = new ArrayList<String>();
         command.add(ytDlpCommand);
         command.add("--js-runtimes");
@@ -337,14 +377,12 @@ public class DownloadService {
         command.add("after_move:FILE:%(filepath)s");
         command.add("--print");
         command.add("after_move:HEIGHT:%(height)s");
-        if (task.isDownloadThumbnail()) {
-            command.add("--write-thumbnail");
-            command.add("--convert-thumbnails");
-            command.add("jpg");
-            if (coverDir != null) {
-                command.add("-P");
-                command.add("thumbnail:" + coverDir.getAbsolutePath());
-            }
+        command.add("--write-thumbnail");
+        command.add("--convert-thumbnails");
+        command.add("jpg");
+        if (coverDir != null) {
+            command.add("-P");
+            command.add("thumbnail:" + coverDir.getAbsolutePath());
         }
         addPostProcessing(command, task);
         addSubtitleOptions(command, task);
@@ -356,7 +394,7 @@ public class DownloadService {
         command.add("-f");
         command.add(formatSelector(task.getSelectedResolution()));
         command.add("-P");
-        command.add(platformDir.getAbsolutePath());
+        command.add(videoDir.getAbsolutePath());
         command.add("-o");
         command.add(outputTemplate(task));
         command.add(task.getUrl());
@@ -364,7 +402,145 @@ public class DownloadService {
     }
 
     private String outputTemplate(DownloadTask task) {
-        return "%(upload_date)s - %(title)s [%(id)s].%(ext)s";
+        return "%(upload_date)s - %(title)s-" + randomSuffix(task) + " [%(id)s].%(ext)s";
+    }
+
+    private String randomSuffix(DownloadTask task) {
+        String id = task == null ? UUID.randomUUID().toString() : task.getId();
+        long hash = id == null ? System.nanoTime() : id.hashCode();
+        int value = (int) (Math.abs(hash) % 900L) + 100;
+        return String.valueOf(value);
+    }
+
+    private File uniqueVideoDirectory(File platformDir, String title) {
+        String base = safeName(title == null || title.trim().isEmpty() ? "video" : title);
+        File candidate = new File(platformDir, base);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        for (int i = 0; i < 24; i++) {
+            File next = new File(platformDir, base + "-" + threeDigitId());
+            if (!next.exists()) {
+                return next;
+            }
+        }
+        return new File(platformDir, base + "-" + System.currentTimeMillis());
+    }
+
+    private String threeDigitId() {
+        return String.valueOf(100 + (int) (Math.random() * 900));
+    }
+
+    private String safeName(String value) {
+        String cleaned = value == null ? "video" : value.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        cleaned = cleaned.replaceAll("\\s+", " ");
+        if (cleaned.isEmpty()) {
+            cleaned = "video";
+        }
+        if (cleaned.length() > MAX_SAFE_NAME_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_SAFE_NAME_LENGTH).trim();
+        }
+        while (cleaned.endsWith(".") || cleaned.endsWith(" ")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        return cleaned.isEmpty() ? "video" : cleaned;
+    }
+
+    private List<DownloadRequest> expandPlaylist(DownloadRequest request) {
+        List<DownloadRequest> items = new ArrayList<DownloadRequest>();
+        if (request == null || request.getUrl() == null || request.getUrl().trim().isEmpty()) {
+            return items;
+        }
+        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", "node:" + jsRuntime,
+                "-J", "--flat-playlist", "--yes-playlist", request.getUrl().trim()), 90);
+        if (result.getExitCode() != 0) {
+            return items;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(extractJson(result.getOutput()));
+            JsonNode entries = root.get("entries");
+            if (entries == null || !entries.isArray()) {
+                return items;
+            }
+            int count = 0;
+            for (JsonNode entry : entries) {
+                if (count >= MAX_PLAYLIST_TASKS) {
+                    break;
+                }
+                String itemUrl = firstText(entry, "webpage_url", "url");
+                if (itemUrl == null || itemUrl.trim().isEmpty()) {
+                    continue;
+                }
+                if (!itemUrl.startsWith("http://") && !itemUrl.startsWith("https://")) {
+                    String webpageUrlBase = text(root, "webpage_url");
+                    if (webpageUrlBase != null && webpageUrlBase.contains("youtube.com")) {
+                        itemUrl = "https://www.youtube.com/watch?v=" + itemUrl;
+                    }
+                }
+                if (!itemUrl.startsWith("http://") && !itemUrl.startsWith("https://")) {
+                    continue;
+                }
+                String platform = text(entry, "extractor_key");
+                if (platform == null) {
+                    platform = text(root, "extractor_key");
+                }
+                items.add(copyRequest(request, itemUrl, text(entry, "title"), platform, longValue(entry, "duration")));
+                count++;
+            }
+        } catch (Exception ignored) {
+            return new ArrayList<DownloadRequest>();
+        }
+        return items;
+    }
+
+    private DownloadRequest copyRequest(DownloadRequest source, String url, String title, String platform, Long durationSeconds) {
+        DownloadRequest copy = new DownloadRequest();
+        copy.setUrl(textOr(url, source.getUrl()));
+        copy.setResolution(source.getResolution());
+        copy.setSaveDir(source.getSaveDir());
+        copy.setPlatform(textOr(platform, source.getPlatform()));
+        copy.setTitle(textOr(title, source.getTitle()));
+        copy.setUploader(source.getUploader());
+        copy.setUploaderUrl(source.getUploaderUrl());
+        copy.setSubtitleLanguage(source.getSubtitleLanguage());
+        copy.setTranscodeFormat(source.getTranscodeFormat());
+        copy.setDurationSeconds(durationSeconds == null ? source.getDurationSeconds() : durationSeconds);
+        copy.setGpuAcceleration(source.isGpuAcceleration());
+        copy.setDownloadThumbnail(source.isDownloadThumbnail());
+        copy.setNoPlaylist(source.isNoPlaylist());
+        return copy;
+    }
+
+    private String extractJson(String output) {
+        if (output == null) {
+            return "";
+        }
+        int start = output.indexOf('{');
+        int end = output.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return output.substring(start, end + 1);
+        }
+        return output;
+    }
+
+    private String text(JsonNode node, String field) {
+        JsonNode value = node == null ? null : node.get(field);
+        return value == null || value.isNull() ? null : value.asText();
+    }
+
+    private String firstText(JsonNode node, String... fields) {
+        for (String field : fields) {
+            String value = text(node, field);
+            if (value != null && !value.trim().isEmpty()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
+    private Long longValue(JsonNode node, String field) {
+        JsonNode value = node == null ? null : node.get(field);
+        return value == null || value.isNull() || !value.isNumber() ? null : Long.valueOf(value.asLong());
     }
 
     private String formatSelector(String resolution) {
@@ -707,6 +883,12 @@ public class DownloadService {
         }
         String marker = extractBracketId(task.getOutputPath());
         List<File> folders = new ArrayList<File>();
+        File platformDir = task.getSaveDir() == null || task.getPlatform() == null
+                ? null
+                : new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
+        if (platformDir != null) {
+            folders.add(new File(platformDir, "cover"));
+        }
         folders.add(new File(outputDir, "cover"));
         folders.add(outputDir);
         for (File folder : folders) {
@@ -717,6 +899,41 @@ public class DownloadService {
             }
         }
         return null;
+    }
+
+    private void copyCoverToVideoFolder(DownloadTask task) {
+        if (task == null || !task.isDownloadThumbnail() || task.getOutputPath() == null || task.getCoverPath() == null) {
+            return;
+        }
+        try {
+            File output = new File(task.getOutputPath());
+            File outputDir = output.getParentFile();
+            File cover = new File(task.getCoverPath());
+            if (outputDir == null || !outputDir.exists() || !cover.exists() || !cover.isFile()) {
+                return;
+            }
+            File platformDir = new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
+            if (sameFile(outputDir, platformDir)) {
+                return;
+            }
+            File localCover = new File(outputDir, cover.getName());
+            if (!sameFile(cover, localCover)) {
+                Files.copy(cover.toPath(), localCover.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception e) {
+            appendLog(task, "复制封面到视频文件夹失败: " + e.getMessage());
+        }
+    }
+
+    private boolean sameFile(File left, File right) {
+        if (left == null || right == null) {
+            return false;
+        }
+        try {
+            return left.toPath().toRealPath().equals(right.toPath().toRealPath());
+        } catch (Exception ignored) {
+            return left.getAbsolutePath().equalsIgnoreCase(right.getAbsolutePath());
+        }
     }
 
     private File findCoverIn(File folder, String marker, String outputFileName) {
@@ -949,6 +1166,7 @@ public class DownloadService {
         try {
             Path path = new File(outputPath).toPath();
             if (task.isDownloadThumbnail() && deleteVideoFolderIfSafe(task, path)) {
+                deleteCoverFile(task);
                 return;
             }
             if (Files.exists(path) && !Files.isRegularFile(path)) {

@@ -618,7 +618,7 @@ function prepareDownloadModal(task) {
     resetResolutionSelect([task && task.selectedResolution ? task.selectedResolution : 'best']);
     document.getElementById('transcodeSelect').value = task && task.transcodeFormat ? task.transcodeFormat : 'none';
     document.getElementById('gpuAcceleration').checked = !!(task && task.gpuAcceleration);
-    document.getElementById('downloadNoPlaylist').checked = task ? !!task.noPlaylist : !(state.settings && state.settings.noPlaylist === false);
+    document.getElementById('downloadNoPlaylist').checked = task ? !!task.noPlaylist : true;
     document.getElementById('downloadThumbnail').checked = task ? !!task.downloadThumbnail : !!(state.settings && state.settings.downloadThumbnail);
 }
 
@@ -727,18 +727,18 @@ async function startDownload() {
         if (urls.length > 1) {
             hint.textContent = `正在创建 ${urls.length} 个下载任务...`;
             for (const url of urls) {
-                const task = await api('/api/downloads', {
+                const result = await api('/api/downloads', {
                     method: 'POST',
                     body: JSON.stringify({...options, url})
                 });
-                created.push(normalizeTaskProgress(task));
+                collectCreatedTasks(created, result);
             }
         } else {
             if (!state.probe || state.probe.url !== urls[0]) {
                 const probe = await probeUrl();
                 if (!probe) return;
             }
-            const task = await api('/api/downloads', {
+            const result = await api('/api/downloads', {
                 method: 'POST',
                 body: JSON.stringify({
                     ...options,
@@ -750,7 +750,7 @@ async function startDownload() {
                     durationSeconds: state.probe && state.probe.durationSeconds
                 })
             });
-            created.push(normalizeTaskProgress(task));
+            collectCreatedTasks(created, result);
         }
         created.forEach(task => subscribeTask(task.id));
         state.activeStatus = 'in_progress';
@@ -760,6 +760,11 @@ async function startDownload() {
     } catch (error) {
         hint.textContent = error.message;
     }
+}
+
+function collectCreatedTasks(target, result) {
+    const tasks = Array.isArray(result) ? result : [result];
+    tasks.filter(Boolean).forEach(task => target.push(normalizeTaskProgress(task)));
 }
 
 function downloadOptions() {
@@ -1148,10 +1153,16 @@ function renderConversions() {
     document.getElementById('startConversions').disabled = queued === 0;
     if (!state.conversions.length) {
         list.innerHTML = '';
+        list.dataset.signature = '';
         empty.classList.remove('hidden');
         return;
     }
     empty.classList.add('hidden');
+    const signature = conversionListSignature();
+    if (list.dataset.signature === signature) {
+        return;
+    }
+    list.dataset.signature = signature;
     list.innerHTML = state.conversions.map(conversionHtml).join('');
     list.querySelectorAll('[data-conversion-open]').forEach(button => {
         const task = state.conversions.find(item => item.id === button.dataset.conversionOpen);
@@ -1167,6 +1178,19 @@ function renderConversions() {
         const task = state.conversions.find(item => item.id === button.dataset.conversionDelete);
         button.addEventListener('click', () => openConversionDeleteModal(task));
     });
+}
+
+function conversionListSignature() {
+    const outputFormat = document.getElementById('convertOutputFormat').value || '';
+    return outputFormat + '|' + state.conversions.map(task => [
+        task.id,
+        task.status,
+        task.progressPercent,
+        task.thumbnailPath,
+        task.outputPath,
+        task.outputFormat,
+        task.errorMessage
+    ].join(':')).join('|');
 }
 
 function conversionHtml(task) {
@@ -1248,7 +1272,7 @@ function conversionThumbHtml(task) {
     const label = escapeHtml((task.inputFormat || '').toUpperCase() || 'VIDEO');
     const fallback = `<div class="conversion-thumb-fallback"><span>${label}</span></div>`;
     if (thumbnail) {
-        return `<div class="conversion-thumb"><img src="${escapeAttr(thumbnail)}" alt="视频封面" onerror="this.replaceWith(this.nextElementSibling)">${inputMedia ? `<video muted preload="metadata" src="${escapeAttr(inputMedia)}"></video>` : fallback}</div>`;
+        return `<div class="conversion-thumb"><img src="${escapeAttr(thumbnail)}" alt="视频封面" loading="lazy" onerror="this.replaceWith(this.nextElementSibling)">${fallback}</div>`;
     }
     if (inputMedia) {
         return `<div class="conversion-thumb"><video muted preload="metadata" src="${escapeAttr(inputMedia)}"></video><span class="conversion-format-chip">${label}</span></div>`;
