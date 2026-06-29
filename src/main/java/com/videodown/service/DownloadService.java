@@ -826,6 +826,12 @@ public class DownloadService {
         return value == null || value.trim().isEmpty() ? fallback : value.trim();
     }
 
+    private boolean sameText(String left, String right) {
+        String a = left == null || left.trim().isEmpty() ? null : left.trim();
+        String b = right == null || right.trim().isEmpty() ? null : right.trim();
+        return a == null ? b == null : a.equals(b);
+    }
+
     private List<DownloadTask> hydrateFileInfo(List<DownloadTask> tasks) {
         for (DownloadTask task : tasks) {
             hydrateFileInfo(task);
@@ -857,8 +863,9 @@ public class DownloadService {
                 shouldPersist = true;
             }
         }
-        String coverPath = locateCoverPath(task);
-        if (coverPath != null && !coverPath.equals(task.getCoverPath())) {
+        String previousCoverPath = task.getCoverPath();
+        locateCoverPath(task);
+        if (!sameText(previousCoverPath, task.getCoverPath())) {
             shouldPersist = true;
         }
         if (shouldPersist) {
@@ -872,33 +879,40 @@ public class DownloadService {
         }
         if (task.getCoverPath() != null && !task.getCoverPath().trim().isEmpty()) {
             File current = new File(task.getCoverPath());
-            if (current.exists() && current.isFile()) {
+            if (isPlatformCoverFile(task, current)) {
                 return current.getAbsolutePath();
             }
+            task.setCoverPath(null);
         }
         File output = task.getOutputPath() == null ? null : new File(task.getOutputPath());
-        File outputDir = output == null ? null : output.getParentFile();
-        if (outputDir == null || !outputDir.exists() || !outputDir.isDirectory()) {
-            return null;
-        }
         String marker = extractBracketId(task.getOutputPath());
-        List<File> folders = new ArrayList<File>();
         File platformDir = task.getSaveDir() == null || task.getPlatform() == null
                 ? null
                 : new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
-        if (platformDir != null) {
-            folders.add(new File(platformDir, "cover"));
+        if (platformDir == null) {
+            return null;
         }
-        folders.add(new File(outputDir, "cover"));
-        folders.add(outputDir);
-        for (File folder : folders) {
-            File cover = findCoverIn(folder, marker, output == null ? null : output.getName());
-            if (cover != null) {
-                task.setCoverPath(cover.getAbsolutePath());
-                return cover.getAbsolutePath();
-            }
+        File cover = findCoverIn(new File(platformDir, "cover"), marker, output == null ? null : output.getName());
+        if (cover != null) {
+            task.setCoverPath(cover.getAbsolutePath());
+            return cover.getAbsolutePath();
         }
         return null;
+    }
+
+    private boolean isPlatformCoverFile(DownloadTask task, File file) {
+        if (task == null || file == null || !file.exists() || !file.isFile() ||
+                task.getSaveDir() == null || task.getPlatform() == null) {
+            return false;
+        }
+        File platformCoverDir = new File(new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform())), "cover");
+        try {
+            Path expected = platformCoverDir.toPath().toRealPath();
+            Path actualParent = file.getParentFile().toPath().toRealPath();
+            return expected.equals(actualParent);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void copyCoverToVideoFolder(DownloadTask task) {
@@ -1081,7 +1095,7 @@ public class DownloadService {
     }
 
     private String normalizeStatusGroup(String statusGroup) {
-        if ("completed".equals(statusGroup) || "failed".equals(statusGroup)) {
+        if ("all".equals(statusGroup) || "completed".equals(statusGroup) || "failed".equals(statusGroup)) {
             return statusGroup;
         }
         return "in_progress";

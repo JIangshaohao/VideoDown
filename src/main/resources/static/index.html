@@ -104,12 +104,13 @@
             <section class="tasks-section">
                 <div class="task-switcher">
                     <button class="icon-button flat" id="refreshTasksInline" title="刷新">↻</button>
-                <button class="status-tab active" data-status-tab="in_progress">进行中 <span data-tab-count>0</span></button>
-                <button class="status-tab" data-status-tab="completed">完成 <span data-tab-count>0</span></button>
-                <button class="status-tab" data-status-tab="failed">失败 <span data-tab-count>0</span></button>
-                <label class="select-all"><input id="selectAllTasks" type="checkbox"> 全选</label>
-                <button class="secondary compact danger-text" id="bulkDelete">删除</button>
-            </div>
+                    <button class="status-tab" data-status-tab="all">全部 <span data-tab-count>0</span></button>
+                    <button class="status-tab active" data-status-tab="in_progress">进行中 <span data-tab-count>0</span></button>
+                    <button class="status-tab" data-status-tab="completed">完成 <span data-tab-count>0</span></button>
+                    <button class="status-tab" data-status-tab="failed">失败 <span data-tab-count>0</span></button>
+                    <label class="select-all"><input id="selectAllTasks" type="checkbox"> 全选</label>
+                    <button class="secondary compact danger-text" id="bulkDelete">删除</button>
+                </div>
                 <div class="section-head">
                     <h2>下载任务</h2>
                     <span id="taskCount">0 条</span>

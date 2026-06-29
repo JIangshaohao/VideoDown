@@ -4,7 +4,7 @@ const state = {
     probe: null,
     tasks: [],
     conversions: [],
-    counts: {in_progress: 0, completed: 0, failed: 0},
+    counts: {all: 0, in_progress: 0, completed: 0, failed: 0},
     activeStatus: 'in_progress',
     page: 1,
     pageSize: 20,
@@ -1513,6 +1513,7 @@ function formatDateTime(value) {
 
 function statusTitle(status) {
     const map = {
+        all: '全部',
         in_progress: '进行中',
         completed: '完成',
         failed: '失败'

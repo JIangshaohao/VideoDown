@@ -218,6 +218,7 @@ public class AppRepository {
 
     public Map<String, Long> countTaskGroups(String query) {
         Map<String, Long> counts = new LinkedHashMap<String, Long>();
+        counts.put("all", Long.valueOf(countTasks("all", query)));
         counts.put("in_progress", Long.valueOf(countTasks("in_progress", query)));
         counts.put("completed", Long.valueOf(countTasks("completed", query)));
         counts.put("failed", Long.valueOf(countTasks("failed", query)));
@@ -432,7 +433,9 @@ public class AppRepository {
 
     private void appendStatusPredicate(StringBuilder sql, List<Object> args, String statusGroup) {
         String group = statusGroup == null || statusGroup.trim().isEmpty() ? "in_progress" : statusGroup.trim();
-        if ("completed".equals(group)) {
+        if ("all".equals(group)) {
+            sql.append("1 = 1");
+        } else if ("completed".equals(group)) {
             sql.append("t.status = ?");
             args.add("completed");
         } else if ("failed".equals(group)) {
