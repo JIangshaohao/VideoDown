@@ -133,6 +133,31 @@ public class FileBrowseService {
         }
     }
 
+    public void openFile(String path) {
+        if (path == null || path.trim().isEmpty()) {
+            throw new IllegalArgumentException("路径不能为空");
+        }
+        File target = new File(path);
+        if (!target.exists() || !target.isFile()) {
+            throw new IllegalArgumentException("文件不存在: " + path);
+        }
+        try {
+            if (java.awt.Desktop.isDesktopSupported()) {
+                java.awt.Desktop.getDesktop().open(target);
+                return;
+            }
+            if (isWindows()) {
+                new ProcessBuilder("rundll32.exe", "url.dll,FileProtocolHandler", target.getAbsolutePath()).start();
+                return;
+            }
+            throw new IllegalArgumentException("当前环境无法调用系统默认播放器");
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("打开文件失败: " + e.getMessage());
+        }
+    }
+
     public List<FileEntry> pickFiles(String inputFormat) {
         if (isWindows()) {
             return pickFilesWithWindowsDialog(inputFormat);

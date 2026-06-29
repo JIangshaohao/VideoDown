@@ -37,14 +37,14 @@ public class AppRepository {
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS settings (" +
                 "setting_key VARCHAR(100) PRIMARY KEY, setting_value TEXT)");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS download_tasks (" +
-                "id VARCHAR(64) PRIMARY KEY, url TEXT NOT NULL, platform VARCHAR(100), title TEXT, uploader TEXT, " +
+                "id VARCHAR(64) PRIMARY KEY, url TEXT NOT NULL, platform VARCHAR(100), title TEXT, uploader TEXT, uploader_url TEXT, " +
                 "selected_resolution VARCHAR(32), status VARCHAR(32), progress_percent DOUBLE, " +
-                "speed VARCHAR(64), eta VARCHAR(64), output_path TEXT, error_message TEXT, log TEXT, " +
+                "speed VARCHAR(64), eta VARCHAR(64), output_path TEXT, cover_path TEXT, error_message TEXT, log TEXT, " +
                 "save_dir TEXT, subtitle_language VARCHAR(64), transcode_format VARCHAR(32), " +
-                "gpu_acceleration BOOLEAN, download_thumbnail BOOLEAN, duration_seconds BIGINT, created_at TIMESTAMP, finished_at TIMESTAMP)");
+                "gpu_acceleration BOOLEAN, download_thumbnail BOOLEAN, no_playlist BOOLEAN, duration_seconds BIGINT, created_at TIMESTAMP, finished_at TIMESTAMP)");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS video_records (" +
                 "id VARCHAR(64) PRIMARY KEY, task_id VARCHAR(64), url TEXT NOT NULL, platform VARCHAR(100), " +
-                "title TEXT, uploader TEXT, selected_resolution VARCHAR(32), output_path TEXT, file_name TEXT, " +
+                "title TEXT, uploader TEXT, uploader_url TEXT, selected_resolution VARCHAR(32), output_path TEXT, cover_path TEXT, file_name TEXT, " +
                 "file_extension VARCHAR(32), file_size_bytes BIGINT, duration_seconds BIGINT, save_dir TEXT, " +
                 "created_at TIMESTAMP, downloaded_at TIMESTAMP)");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS conversion_tasks (" +
@@ -54,12 +54,18 @@ public class AppRepository {
                 "resolution VARCHAR(64), thumbnail_path TEXT, " +
                 "error_message TEXT, log TEXT, created_at TIMESTAMP, finished_at TIMESTAMP)");
         ensureColumn("download_tasks", "uploader", "TEXT");
+        ensureColumn("download_tasks", "uploader_url", "TEXT");
+        ensureColumn("download_tasks", "cover_path", "TEXT");
         ensureColumn("download_tasks", "subtitle_language", "VARCHAR(64)");
         ensureColumn("download_tasks", "transcode_format", "VARCHAR(32)");
         ensureColumn("download_tasks", "gpu_acceleration", "BOOLEAN");
         ensureColumn("download_tasks", "download_thumbnail", "BOOLEAN");
+        ensureColumn("download_tasks", "no_playlist", "BOOLEAN");
         ensureColumn("download_tasks", "duration_seconds", "BIGINT");
+        jdbcTemplate.update("UPDATE download_tasks SET no_playlist = TRUE WHERE no_playlist IS NULL");
         ensureColumn("video_records", "uploader", "TEXT");
+        ensureColumn("video_records", "uploader_url", "TEXT");
+        ensureColumn("video_records", "cover_path", "TEXT");
         ensureColumn("video_records", "duration_seconds", "BIGINT");
         ensureColumn("conversion_tasks", "file_size_bytes", "BIGINT");
         ensureColumn("conversion_tasks", "input_file_size_bytes", "BIGINT");
@@ -67,7 +73,7 @@ public class AppRepository {
         ensureColumn("conversion_tasks", "thumbnail_path", "TEXT");
         insertSettingIfMissing("downloadDir", defaultDownloadDir);
         insertSettingIfMissing("defaultResolution", "best");
-        insertSettingIfMissing("maxConcurrency", "1");
+        insertSettingIfMissing("maxConcurrency", "0");
         insertSettingIfMissing("noPlaylist", "true");
         insertSettingIfMissing("downloadThumbnail", "false");
         jdbcTemplate.update("UPDATE download_tasks SET status = 'failed', error_message = '服务重启，之前运行中的任务已停止', finished_at = ? WHERE status = 'running'",
@@ -110,9 +116,11 @@ public class AppRepository {
     private void replacePath(String oldPath, String newPath) {
         replaceColumnPath("settings", "setting_value", oldPath, newPath);
         replaceColumnPath("download_tasks", "output_path", oldPath, newPath);
+        replaceColumnPath("download_tasks", "cover_path", oldPath, newPath);
         replaceColumnPath("download_tasks", "save_dir", oldPath, newPath);
         replaceColumnPath("download_tasks", "log", oldPath, newPath);
         replaceColumnPath("video_records", "output_path", oldPath, newPath);
+        replaceColumnPath("video_records", "cover_path", oldPath, newPath);
         replaceColumnPath("video_records", "save_dir", oldPath, newPath);
         replaceColumnPath("conversion_tasks", "log", oldPath, newPath);
         replaceColumnPath("conversion_tasks", "input_path", oldPath, newPath);
@@ -158,20 +166,20 @@ public class AppRepository {
     }
 
     public void insertTask(DownloadTask task) {
-        jdbcTemplate.update("INSERT INTO download_tasks(id, url, platform, title, uploader, selected_resolution, status, progress_percent, speed, eta, output_path, error_message, log, save_dir, subtitle_language, transcode_format, gpu_acceleration, download_thumbnail, duration_seconds, created_at, finished_at) " +
-                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                task.getId(), task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(), task.getSelectedResolution(),
-                task.getStatus(), task.getProgressPercent(), task.getSpeed(), task.getEta(), task.getOutputPath(),
+        jdbcTemplate.update("INSERT INTO download_tasks(id, url, platform, title, uploader, uploader_url, selected_resolution, status, progress_percent, speed, eta, output_path, cover_path, error_message, log, save_dir, subtitle_language, transcode_format, gpu_acceleration, download_thumbnail, no_playlist, duration_seconds, created_at, finished_at) " +
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                task.getId(), task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(), task.getUploaderUrl(), task.getSelectedResolution(),
+                task.getStatus(), task.getProgressPercent(), task.getSpeed(), task.getEta(), task.getOutputPath(), task.getCoverPath(),
                 task.getErrorMessage(), task.getLog(), task.getSaveDir(), task.getSubtitleLanguage(), task.getTranscodeFormat(),
-                task.isGpuAcceleration(), task.isDownloadThumbnail(), task.getDurationSeconds(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()));
+                task.isGpuAcceleration(), task.isDownloadThumbnail(), task.isNoPlaylist(), task.getDurationSeconds(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()));
     }
 
     public void updateTask(DownloadTask task) {
-        jdbcTemplate.update("UPDATE download_tasks SET url = ?, platform = ?, title = ?, uploader = ?, selected_resolution = ?, status = ?, progress_percent = ?, speed = ?, eta = ?, output_path = ?, error_message = ?, log = ?, save_dir = ?, subtitle_language = ?, transcode_format = ?, gpu_acceleration = ?, download_thumbnail = ?, duration_seconds = ?, created_at = ?, finished_at = ? WHERE id = ?",
-                task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(), task.getSelectedResolution(), task.getStatus(),
-                task.getProgressPercent(), task.getSpeed(), task.getEta(), task.getOutputPath(), task.getErrorMessage(),
+        jdbcTemplate.update("UPDATE download_tasks SET url = ?, platform = ?, title = ?, uploader = ?, uploader_url = ?, selected_resolution = ?, status = ?, progress_percent = ?, speed = ?, eta = ?, output_path = ?, cover_path = ?, error_message = ?, log = ?, save_dir = ?, subtitle_language = ?, transcode_format = ?, gpu_acceleration = ?, download_thumbnail = ?, no_playlist = ?, duration_seconds = ?, created_at = ?, finished_at = ? WHERE id = ?",
+                task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(), task.getUploaderUrl(), task.getSelectedResolution(), task.getStatus(),
+                task.getProgressPercent(), task.getSpeed(), task.getEta(), task.getOutputPath(), task.getCoverPath(), task.getErrorMessage(),
                 task.getLog(), task.getSaveDir(), task.getSubtitleLanguage(), task.getTranscodeFormat(), task.isGpuAcceleration(),
-                task.isDownloadThumbnail(), task.getDurationSeconds(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()), task.getId());
+                task.isDownloadThumbnail(), task.isNoPlaylist(), task.getDurationSeconds(), timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt()), task.getId());
     }
 
     public DownloadTask findTask(String id) {
@@ -188,7 +196,7 @@ public class AppRepository {
         List<Object> args = new ArrayList<Object>();
         sql.append("SELECT t.*, r.file_name AS record_file_name, r.file_extension AS record_file_extension, ");
         sql.append("r.file_size_bytes AS record_file_size_bytes, r.duration_seconds AS record_duration_seconds, ");
-        sql.append("r.downloaded_at AS record_downloaded_at ");
+        sql.append("r.cover_path AS record_cover_path, r.downloaded_at AS record_downloaded_at ");
         sql.append("FROM download_tasks t LEFT JOIN video_records r ON r.task_id = t.id WHERE ");
         appendStatusPredicate(sql, args, statusGroup);
         appendSearchPredicate(sql, args, query);
@@ -235,10 +243,10 @@ public class AppRepository {
         long size = file.exists() && file.isFile() ? file.length() : 0L;
         Instant now = Instant.now();
 
-        jdbcTemplate.update("INSERT INTO video_records(id, task_id, url, platform, title, uploader, selected_resolution, output_path, file_name, file_extension, file_size_bytes, duration_seconds, save_dir, created_at, downloaded_at) " +
-                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                UUID.randomUUID().toString(), task.getId(), task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(),
-                task.getSelectedResolution(), task.getOutputPath(), fileName, extension, size, task.getDurationSeconds(), task.getSaveDir(),
+        jdbcTemplate.update("INSERT INTO video_records(id, task_id, url, platform, title, uploader, uploader_url, selected_resolution, output_path, cover_path, file_name, file_extension, file_size_bytes, duration_seconds, save_dir, created_at, downloaded_at) " +
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                UUID.randomUUID().toString(), task.getId(), task.getUrl(), task.getPlatform(), task.getTitle(), task.getUploader(), task.getUploaderUrl(),
+                task.getSelectedResolution(), task.getOutputPath(), task.getCoverPath(), fileName, extension, size, task.getDurationSeconds(), task.getSaveDir(),
                 timestamp(task.getCreatedAt()), timestamp(task.getFinishedAt() == null ? now : task.getFinishedAt()));
     }
 
@@ -340,12 +348,14 @@ public class AppRepository {
                 task.setPlatform(rs.getString("platform"));
                 task.setTitle(rs.getString("title"));
                 task.setUploader(rs.getString("uploader"));
+                task.setUploaderUrl(rs.getString("uploader_url"));
                 task.setSelectedResolution(rs.getString("selected_resolution"));
                 task.setStatus(rs.getString("status"));
                 task.setProgressPercent(rs.getDouble("progress_percent"));
                 task.setSpeed(rs.getString("speed"));
                 task.setEta(rs.getString("eta"));
                 task.setOutputPath(rs.getString("output_path"));
+                task.setCoverPath(rs.getString("cover_path"));
                 task.setErrorMessage(rs.getString("error_message"));
                 task.setLog(rs.getString("log"));
                 task.setSaveDir(rs.getString("save_dir"));
@@ -353,6 +363,7 @@ public class AppRepository {
                 task.setTranscodeFormat(rs.getString("transcode_format"));
                 task.setGpuAcceleration(rs.getBoolean("gpu_acceleration"));
                 task.setDownloadThumbnail(rs.getBoolean("download_thumbnail"));
+                task.setNoPlaylist(rs.getBoolean("no_playlist"));
                 task.setDurationSeconds(nullableLong(rs, "duration_seconds"));
                 task.setCreatedAt(instant(rs.getTimestamp("created_at")));
                 task.setFinishedAt(instant(rs.getTimestamp("finished_at")));
@@ -369,6 +380,9 @@ public class AppRepository {
                 task.setFileName(rs.getString("record_file_name"));
                 task.setFileExtension(rs.getString("record_file_extension"));
                 task.setFileSizeBytes(rs.getLong("record_file_size_bytes"));
+                if (task.getCoverPath() == null || task.getCoverPath().trim().isEmpty()) {
+                    task.setCoverPath(rs.getString("record_cover_path"));
+                }
                 if (task.getDurationSeconds() == null) {
                     task.setDurationSeconds(nullableLong(rs, "record_duration_seconds"));
                 }
@@ -389,8 +403,10 @@ public class AppRepository {
                 record.setPlatform(rs.getString("platform"));
                 record.setTitle(rs.getString("title"));
                 record.setUploader(rs.getString("uploader"));
+                record.setUploaderUrl(rs.getString("uploader_url"));
                 record.setSelectedResolution(rs.getString("selected_resolution"));
                 record.setOutputPath(rs.getString("output_path"));
+                record.setCoverPath(rs.getString("cover_path"));
                 record.setFileName(rs.getString("file_name"));
                 record.setFileExtension(rs.getString("file_extension"));
                 record.setFileSizeBytes(rs.getLong("file_size_bytes"));

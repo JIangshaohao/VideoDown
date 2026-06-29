@@ -9,8 +9,10 @@ public class VideoRecord {
     private String platform;
     private String title;
     private String uploader;
+    private String uploaderUrl;
     private String selectedResolution;
     private String outputPath;
+    private String coverPath;
     private String fileName;
     private String fileExtension;
     private long fileSizeBytes;
@@ -67,6 +69,14 @@ public class VideoRecord {
         this.uploader = uploader;
     }
 
+    public String getUploaderUrl() {
+        return uploaderUrl;
+    }
+
+    public void setUploaderUrl(String uploaderUrl) {
+        this.uploaderUrl = uploaderUrl;
+    }
+
     public String getSelectedResolution() {
         return selectedResolution;
     }
@@ -81,6 +91,14 @@ public class VideoRecord {
 
     public void setOutputPath(String outputPath) {
         this.outputPath = outputPath;
+    }
+
+    public String getCoverPath() {
+        return coverPath;
+    }
+
+    public void setCoverPath(String coverPath) {
+        this.coverPath = coverPath;
     }
 
     public String getFileName() {
