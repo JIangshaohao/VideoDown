@@ -4,6 +4,8 @@ public class SystemStatus {
     private String javaVersion;
     private ToolStatus ytDlp;
     private ToolStatus ffmpeg;
+    private ToolStatus deno;
+    private String jsRuntime;
 
     public String getJavaVersion() {
         return javaVersion;
@@ -27,5 +29,21 @@ public class SystemStatus {
 
     public void setFfmpeg(ToolStatus ffmpeg) {
         this.ffmpeg = ffmpeg;
+    }
+
+    public ToolStatus getDeno() {
+        return deno;
+    }
+
+    public void setDeno(ToolStatus deno) {
+        this.deno = deno;
+    }
+
+    public String getJsRuntime() {
+        return jsRuntime;
+    }
+
+    public void setJsRuntime(String jsRuntime) {
+        this.jsRuntime = jsRuntime;
     }
 }

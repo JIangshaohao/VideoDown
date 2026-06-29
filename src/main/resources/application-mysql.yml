@@ -14,7 +14,7 @@ spring:
 app:
   default-download-dir: downloads
   max-concurrency-limit: 3
-  yt-dlp-command: yt-dlp
-  ffmpeg-command: ffmpeg
-  ffprobe-command: ffprobe
+  yt-dlp-command: E:/WorkSoft/yt-dlp/yt-dlp.exe
+  ffmpeg-command: E:/WorkSoft/yt-dlp/ffmpeg.exe
+  ffprobe-command: E:/WorkSoft/yt-dlp/ffprobe.exe
   js-runtime: E:/WorkSoft/nvm/nodejs/node.exe

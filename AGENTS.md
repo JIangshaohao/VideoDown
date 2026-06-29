@@ -8,7 +8,8 @@
 - 先读现有代码再改动，保持当前架构和代码风格，不做无关重构。
 - 当前项目面向 Windows 本地运行，命令示例优先使用 PowerShell/Windows 路径。
 - 工作区可能存在用户未提交改动；不要回滚或格式化无关文件。
-- 修改代码后，如果产生了新的约定、限制、运行方式、数据库字段、重要设计取舍或已知坑点，顺手更新本文件的“维护记录”；如果涉及用户可见功能或需求语义，必须同步更新 `README.md` 的“功能约定与需求变更记录”。
+- **禁止在项目中随意创建新的 `.md` 文件**（如 CHANGELOG.md、CONTRIBUTING.md、TODO.md 等）。项目的所有协作文档、约定、维护记录统一写在 `AGENTS.md` 中；面向用户的功能说明统一写在 `README.md` 中。除非用户明确要求创建新文档，否则一律复用这两个已有文件。
+- 修改代码后，如果产生了新的约定、限制、运行方式、数据库字段、重要设计取舍或已知坑点，顺手更新本文件的"维护记录"；如果涉及用户可见功能或需求语义，必须同步更新 `README.md` 的"功能约定与需求变更记录"。
 
 ## 项目概览
 
@@ -78,6 +79,10 @@ VideoDown 是一个本地运行的 Java 网页版视频下载与转换工具：
 - 运行中的进程必须放入 `processes` map，取消、失败和应用关闭时要清理/销毁。
 - 长时间探测命令需要设置超时，避免 UI 卡在等待状态。
 - 输出日志会保存在任务字段里，并限制长度到约 40000 字符。
+- 外部工具默认路径集中在 `E:/WorkSoft/yt-dlp/` 目录，`application.yml` 中配置绝对路径。
+- yt-dlp 的 `--js-runtimes` 参数由 `SystemService.resolveJsRuntimeArg()` 统一管理：Deno 优先，Node.js 兆底。不要在其他地方硬编码 runtime 参数。
+- `start.bat` 启动时会自动将工具目录加入 PATH，并从系统 PATH 迁移缺失的二进制文件到集中目录。
+- `SystemService.syncToolBinary()` 在依赖更新成功后自动同步最新二进制到集中目录，确保工具版本一致。
 
 ## 前端约定
 
@@ -131,7 +136,7 @@ java -jar target\videodown-0.1.0.jar --spring.profiles.active=mysql
 
 ## 已知注意事项
 
-- `application.yml` 当前写死了 `app.js-runtime: E:/WorkSoft/nvm/nodejs/node.exe`，换机器可能需要调整。
+- `application.yml` 中 `app.js-runtime` 配置了 Node.js 回退路径（`E:/WorkSoft/nvm/nodejs/node.exe`）。JS runtime 策略为 Deno 优先、Node.js 兆底，由 `SystemService` 在启动时自动检测并缓存。工具路径集中在 `E:/WorkSoft/yt-dlp/` 目录。
 - 默认数据库和下载目录是本地状态，不要把 `data/`、`downloads/`、`target/` 或日志文件作为功能改动提交。
 - 部分命令输出、日志或 UI 文案含中文，编辑时必须保持 UTF-8；如果发现乱码，先确认实际文件编码和显示环境，不要顺手大范围改文案。
 - MySQL profile 中可能包含本机账号密码示例，避免在说明、提交或日志中扩大暴露。
@@ -144,3 +149,6 @@ java -jar target\videodown-0.1.0.jar --spring.profiles.active=mysql
 - 2026-06-26：新增 `download_tasks.no_playlist` 轻量迁移会把旧任务空值补为 TRUE，避免重试旧任务时误按播放列表下载。
 - 2026-06-26：下载接口改为返回任务列表；未勾选“只下载当前视频”时会先用 yt-dlp flat playlist 展开为多个单视频任务。封面现在始终写入平台目录的 `cover` 子目录并作为预览来源，勾选独立文件夹选项时视频会保存到按标题命名的子目录，同时复制一份封面到该目录；输出文件名会在标题后追加三位后缀以避免同名覆盖。
 - 2026-06-29：转换模块下拉按钮组 UI 优化（圆角统一、弹出动画、点击外部关闭）；下载命令显式添加 `--no-overwrites` 参数；一键更新依赖增加 GitHub 限流时通过 winget 降级更新 yt-dlp 的策略，ffmpeg 已是最新版时不再报错。
+- 2026-06-29：JS runtime 升级为 Deno 优先、Node.js 兆底策略。`SystemService` 启动时检测 Deno 环境并缓存结果，`resolveJsRuntimeArg()` 返回 `--js-runtimes` 参数值（有 Deno 时传 `deno`，否则回退 `node:<path>`）。外部工具路径统一到 `E:/WorkSoft/yt-dlp/` 目录（yt-dlp.exe、ffmpeg.exe、ffprobe.exe），`application.yml` 和 `application-mysql.yml` 已同步更新。`start.bat` 新增工具目录 PATH 注入和 Deno 环境检测/自动安装逻辑（通过 winget）。`SystemStatus` 新增 `deno` 和 `jsRuntime` 字段用于状态接口返回当前运行时信息。
+- 2026-06-29：`start.bat` 新增工具二进制文件自动迁移逻辑：启动时检测 `E:/WorkSoft/yt-dlp/` 目录是否存在（不存在则自动创建），缺少 yt-dlp.exe/ffmpeg.exe/ffprobe.exe 时自动从系统 PATH 中定位并复制到集中目录。`SystemService.syncToolBinary()` 在依赖更新成功后自动将最新版二进制文件同步到集中管理目录（通过 `where` 命令查找 PATH 中不在集中目录的实例并复制），确保 yt-dlp `-U` 自更新或 winget 更新后工具路径始终集中管理。
+- 2026-06-29：在"回复与协作习惯"中新增约束：禁止在项目中随意创建新的 `.md` 文件，所有协作文档统一写在 `AGENTS.md`，面向用户的功能说明统一写在 `README.md`，除非用户明确要求否则一律复用这两个已有文件。

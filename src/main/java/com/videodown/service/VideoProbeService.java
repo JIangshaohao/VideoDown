@@ -23,24 +23,23 @@ public class VideoProbeService {
     private final CommandService commandService;
     private final PlatformService platformService;
     private final ObjectMapper objectMapper;
+    private final SystemService systemService;
 
     @Value("${app.yt-dlp-command:yt-dlp}")
     private String ytDlpCommand;
 
-    @Value("${app.js-runtime:node}")
-    private String jsRuntime;
-
-    public VideoProbeService(CommandService commandService, PlatformService platformService, ObjectMapper objectMapper) {
+    public VideoProbeService(CommandService commandService, PlatformService platformService, ObjectMapper objectMapper, SystemService systemService) {
         this.commandService = commandService;
         this.platformService = platformService;
         this.objectMapper = objectMapper;
+        this.systemService = systemService;
     }
 
     public ProbeResult probe(String url) {
         if (url == null || url.trim().isEmpty()) {
             throw new IllegalArgumentException("URL 不能为空");
         }
-        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", "node:" + jsRuntime, "-J", "--no-playlist", url.trim()), 90);
+        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", systemService.resolveJsRuntimeArg(), "-J", "--no-playlist", url.trim()), 90);
         if (result.getExitCode() != 0) {
             throw new IllegalArgumentException("解析失败: " + firstUsefulLine(result));
         }

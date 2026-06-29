@@ -6,10 +6,16 @@ import com.videodown.model.ToolStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import javax.annotation.PostConstruct;
 
 @Service
 public class SystemService {
@@ -21,8 +27,52 @@ public class SystemService {
     @Value("${app.ffmpeg-command:ffmpeg}")
     private String ffmpegCommand;
 
+    @Value("${app.ffprobe-command:ffprobe}")
+    private String ffprobeCommand;
+
+    @Value("${app.js-runtime:node}")
+    private String nodeJsRuntime;
+
+    /** 缓存 Deno 检测结果，避免每次调用都探测 */
+    private volatile boolean denoAvailable = false;
+    private volatile String cachedJsRuntimeArg = null;
+
     public SystemService(CommandService commandService) {
         this.commandService = commandService;
+    }
+
+    @PostConstruct
+    public void detectRuntimes() {
+        denoAvailable = detectDeno();
+        cachedJsRuntimeArg = buildJsRuntimeArg();
+    }
+
+    /**
+     * 返回 yt-dlp 的 --js-runtimes 参数值。
+     * Deno 优先；若不可用则回退到 Node.js。
+     */
+    public String resolveJsRuntimeArg() {
+        if (cachedJsRuntimeArg != null) {
+            return cachedJsRuntimeArg;
+        }
+        cachedJsRuntimeArg = buildJsRuntimeArg();
+        return cachedJsRuntimeArg;
+    }
+
+    public boolean isDenoAvailable() {
+        return denoAvailable;
+    }
+
+    private boolean detectDeno() {
+        CommandService.CommandResult result = commandService.run(Arrays.asList("deno", "--version"), 8);
+        return result.getExitCode() == 0;
+    }
+
+    private String buildJsRuntimeArg() {
+        if (denoAvailable) {
+            return "deno";
+        }
+        return "node:" + nodeJsRuntime;
     }
 
     public SystemStatus status() {
@@ -30,6 +80,8 @@ public class SystemService {
         status.setJavaVersion(System.getProperty("java.version"));
         status.setYtDlp(checkTool(ytDlpCommand, "--version"));
         status.setFfmpeg(checkTool(ffmpegCommand, "-version"));
+        status.setDeno(checkTool("deno", "--version"));
+        status.setJsRuntime(resolveJsRuntimeArg());
         return status;
     }
 
@@ -55,6 +107,7 @@ public class SystemService {
             if (!output.trim().isEmpty()) {
                 log.append(output.trim()).append(System.lineSeparator());
             }
+            syncToolBinary(ytDlpCommand, log);
             log.append(System.lineSeparator());
             return;
         }
@@ -73,6 +126,8 @@ public class SystemService {
                     log.append("yt-dlp 已是最新版本 (winget 未发现可升级版本)。").append(System.lineSeparator());
                 } else if (wingetUpdate.getExitCode() != 0) {
                     log.append("yt-dlp winget 更新失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+                } else {
+                    syncToolBinary(ytDlpCommand, log);
                 }
                 if (!wingetOutput.trim().isEmpty()) {
                     log.append(wingetOutput.trim()).append(System.lineSeparator());
@@ -109,6 +164,9 @@ public class SystemService {
             log.append("FFmpeg 已是最新版本，无需升级。").append(System.lineSeparator());
         } else if (ffmpeg.getExitCode() != 0) {
             log.append("FFmpeg 升级失败，请手动通过 winget 或官网更新。").append(System.lineSeparator());
+        } else {
+            syncToolBinary(ffmpegCommand, log);
+            syncToolBinary(ffprobeCommand, log);
         }
         if (!output.trim().isEmpty()) {
             log.append(output.trim()).append(System.lineSeparator());
@@ -193,7 +251,9 @@ public class SystemService {
     private String statusLine(SystemStatus status) {
         return "Java " + status.getJavaVersion() + " | " +
                 "yt-dlp " + toolText(status.getYtDlp()) + " | " +
-                "ffmpeg " + toolText(status.getFfmpeg());
+                "ffmpeg " + toolText(status.getFfmpeg()) + " | " +
+                "deno " + toolText(status.getDeno()) + " | " +
+                "jsRuntime=" + status.getJsRuntime();
     }
 
     private String toolText(ToolStatus status) {
@@ -201,6 +261,52 @@ public class SystemService {
             return "unknown";
         }
         return status.isAvailable() ? status.getVersion() : "不可用";
+    }
+
+    /**
+     * 更新后将工具二进制文件同步到集中管理目录。
+     * 如果配置的路径已在集中目录内，则无需操作；
+     * 否则尝试从 PATH 中找到最新版本并复制到集中目录。
+     */
+    private void syncToolBinary(String configuredCommand, StringBuilder log) {
+        try {
+            Path configuredPath = Paths.get(configuredCommand);
+            String fileName = configuredPath.getFileName().toString();
+            Path managedDir = configuredPath.getParent();
+            if (managedDir == null) {
+                return;
+            }
+            String managedDirNorm = managedDir.toRealPath().toString().toLowerCase(Locale.ROOT);
+
+            // 用 where 命令搜索 PATH 中所有该工具的位置
+            CommandService.CommandResult whereResult = commandService.run(
+                    Arrays.asList("where", fileName), 10);
+            if (whereResult.getExitCode() != 0 || whereResult.getOutput() == null) {
+                return;
+            }
+
+            String[] lines = whereResult.getOutput().split("\\r?\\n");
+            Path sourcePath = null;
+            for (String line : lines) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) continue;
+                Path candidate = Paths.get(trimmed);
+                String parentStr = candidate.getParent() == null ? ""
+                        : candidate.getParent().toRealPath().toString().toLowerCase(Locale.ROOT);
+                if (!parentStr.equals(managedDirNorm)) {
+                    sourcePath = candidate;
+                    break;
+                }
+            }
+
+            if (sourcePath != null && Files.exists(sourcePath)) {
+                Path target = managedDir.resolve(fileName);
+                Files.copy(sourcePath, target, StandardCopyOption.REPLACE_EXISTING);
+                log.append("[同步] 已将 ").append(fileName).append(" 同步到集中管理目录").append(System.lineSeparator());
+            }
+        } catch (IOException e) {
+            log.append("[同步] 同步工具文件失败: ").append(e.getMessage()).append(System.lineSeparator());
+        }
     }
 
     private ToolStatus checkTool(String command, String versionArg) {

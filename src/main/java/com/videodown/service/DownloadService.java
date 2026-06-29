@@ -70,14 +70,16 @@ public class DownloadService {
 
     private final CommandService commandService;
     private final ObjectMapper objectMapper;
+    private final SystemService systemService;
 
     public DownloadService(AppRepository repository, SettingsService settingsService, PlatformService platformService,
-                           CommandService commandService, ObjectMapper objectMapper) {
+                           CommandService commandService, ObjectMapper objectMapper, SystemService systemService) {
         this.repository = repository;
         this.settingsService = settingsService;
         this.platformService = platformService;
         this.commandService = commandService;
         this.objectMapper = objectMapper;
+        this.systemService = systemService;
     }
 
     @PostConstruct
@@ -364,7 +366,7 @@ public class DownloadService {
         List<String> command = new ArrayList<String>();
         command.add(ytDlpCommand);
         command.add("--js-runtimes");
-        command.add("node:" + jsRuntime);
+        command.add(systemService.resolveJsRuntimeArg());
         command.add("--newline");
         command.add("--progress");
         command.add("--no-color");
@@ -455,7 +457,7 @@ public class DownloadService {
         if (request == null || request.getUrl() == null || request.getUrl().trim().isEmpty()) {
             return items;
         }
-        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", "node:" + jsRuntime,
+        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", systemService.resolveJsRuntimeArg(),
                 "-J", "--flat-playlist", "--yes-playlist", request.getUrl().trim()), 90);
         if (result.getExitCode() != 0) {
             return items;
