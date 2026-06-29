@@ -369,6 +369,8 @@ public class DownloadService {
         command.add("--progress");
         command.add("--no-color");
         command.add("--windows-filenames");
+        // 明确禁止覆盖已有文件；同名文件将由 outputTemplate 的任务随机后缀 + yt-dlp 自动序号区分
+        command.add("--no-overwrites");
         command.add("--merge-output-format");
         command.add(mergeOutputFormat(task));
         command.add("--progress-template");
@@ -405,6 +407,8 @@ public class DownloadService {
         return "%(upload_date)s - %(title)s-" + randomSuffix(task) + " [%(id)s].%(ext)s";
     }
 
+    // 用任务 UUID 派生 3 位数字后缀，保证同一视频的不同下载任务生成不同文件名，避免覆盖。
+    // 即便极端情况下后缀碰撞（1/900 概率），yt-dlp 的 --no-overwrites 会自动追加序号区分。
     private String randomSuffix(DownloadTask task) {
         String id = task == null ? UUID.randomUUID().toString() : task.getId();
         long hash = id == null ? System.nanoTime() : id.hashCode();

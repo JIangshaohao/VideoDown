@@ -224,21 +224,27 @@ async function updateDependencies() {
     const button = document.getElementById('updateDependencies');
     const log = document.getElementById('dependencyUpdateLog');
     button.disabled = true;
+    button.textContent = '更新中...';
     log.classList.remove('hidden');
-    log.textContent = '正在更新 yt-dlp / ffmpeg，请稍候...';
+    log.textContent = '正在检查并更新 yt-dlp / ffmpeg，请稍候...\n这可能需要几十秒时间。';
     try {
         const result = await api('/api/system/update-dependencies', {method: 'POST'});
-        log.textContent = [
-            `更新前: ${result.beforeStatus || '-'}`,
-            `更新后: ${result.afterStatus || '-'}`,
-            '',
-            result.log || '没有输出日志'
-        ].join('\n');
+        const lines = [];
+        lines.push('━━━ 更新前: ' + (result.beforeStatus || '-') + ' ━━━');
+        lines.push('');
+        if (result.log) {
+            lines.push(result.log);
+        } else {
+            lines.push('没有输出日志');
+        }
+        lines.push('━━━ 更新后: ' + (result.afterStatus || '-') + ' ━━━');
+        log.textContent = lines.join('\n');
         await loadStatus();
     } catch (error) {
-        log.textContent = error.message;
+        log.textContent = '更新失败: ' + error.message;
     } finally {
         button.disabled = false;
+        button.textContent = '一键更新依赖';
     }
 }
 
@@ -1081,11 +1087,25 @@ function openBulkDeleteModal() {
 
 function toggleConvertAddMenu(event) {
     event.stopPropagation();
-    document.getElementById('convertAddMenu').classList.toggle('hidden');
+    const menu = document.getElementById('convertAddMenu');
+    const toggle = document.getElementById('toggleConvertAdd');
+    const isOpen = menu.classList.toggle('show');
+    toggle.classList.toggle('open', isOpen);
+    if (isOpen) {
+        const closeHandler = function(e) {
+            if (!menu.contains(e.target) && e.target !== toggle) {
+                menu.classList.remove('show');
+                toggle.classList.remove('open');
+                document.removeEventListener('click', closeHandler);
+            }
+        };
+        setTimeout(function() { document.addEventListener('click', closeHandler); }, 0);
+    }
 }
 
 async function pickConvertFiles() {
-    document.getElementById('convertAddMenu').classList.add('hidden');
+    document.getElementById('convertAddMenu').classList.remove('show');
+    document.getElementById('toggleConvertAdd').classList.remove('open');
     const files = await api('/api/files/pick-files', {
         method: 'POST',
         body: JSON.stringify({inputFormat: document.getElementById('convertInputFormat').value})
@@ -1097,7 +1117,8 @@ async function pickConvertFiles() {
 }
 
 async function pickConvertFolder() {
-    document.getElementById('convertAddMenu').classList.add('hidden');
+    document.getElementById('convertAddMenu').classList.remove('show');
+    document.getElementById('toggleConvertAdd').classList.remove('open');
     const info = await api('/api/files/pick-directory', {
         method: 'POST',
         body: JSON.stringify({path: state.settings && state.settings.downloadDir})

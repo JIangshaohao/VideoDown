@@ -271,7 +271,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .add-menu .primary:not(.split) {
-    border-radius: 12px 0 0 12px;
+    border-radius: 18px 0 0 18px;
 }
 
 .primary:hover {
@@ -289,12 +289,27 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 
 .primary.split {
-    width: 44px;
+    width: 38px;
     padding-left: 0;
     padding-right: 0;
-    border-left: 1px solid rgba(255, 255, 255, .35);
-    border-radius: 0 12px 12px 0;
-    box-shadow: 0 10px 22px rgba(31, 122, 215, .14);
+    border-left: 1px solid rgba(255, 255, 255, .25);
+    border-radius: 0 18px 18px 0;
+    box-shadow: none;
+    font-size: 13px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .18s ease, transform .12s ease;
+}
+
+.primary.split:hover {
+    background: var(--blue-ink);
+}
+
+.primary.split.open {
+    background: var(--blue-ink);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, .15);
 }
 
 .add-menu {
@@ -302,7 +317,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     display: inline-flex;
     align-items: center;
     gap: 0;
-    border-radius: 12px;
+    border-radius: 18px;
     box-shadow: 0 10px 22px rgba(31, 122, 215, .16);
 }
 
@@ -313,28 +328,42 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .add-dropdown {
     position: absolute;
     left: 0;
-    top: calc(100% + 10px);
-    width: 220px;
-    padding: 8px;
+    top: calc(100% + 8px);
+    width: 200px;
+    padding: 6px;
     border: 1px solid #e3eaf2;
-    border-radius: 12px;
+    border-radius: 14px;
     background: #fff;
-    box-shadow: 0 20px 44px rgba(31, 44, 60, .16);
+    box-shadow: 0 16px 40px rgba(31, 44, 60, .14);
     z-index: 40;
+    opacity: 0;
+    transform: translateY(-6px);
+    transition: opacity .18s ease, transform .18s ease;
+    pointer-events: none;
+}
+
+.add-dropdown.show {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
 }
 
 .add-dropdown button {
     width: 100%;
     border: 0;
     background: transparent;
-    border-radius: 9px;
-    padding: 10px 12px;
+    border-radius: 10px;
+    padding: 10px 14px;
     text-align: left;
     cursor: pointer;
+    font-size: 14px;
+    color: var(--text);
+    transition: background .15s ease;
 }
 
 .add-dropdown button:hover {
-    background: #f2f7fc;
+    background: var(--blue-soft);
+    color: var(--blue-ink);
 }
 
 .start-button span {

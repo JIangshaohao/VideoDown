@@ -143,3 +143,4 @@ java -jar target\videodown-0.1.0.jar --spring.profiles.active=mysql
 - 2026-06-26：显式配置 Maven compiler 使用 UTF-8，并新增 `.editorconfig` 固定源码编码，避免 Windows/IDEA 环境按系统编码编译中文字符串导致运行日志或 API 文案乱码。
 - 2026-06-26：新增 `download_tasks.no_playlist` 轻量迁移会把旧任务空值补为 TRUE，避免重试旧任务时误按播放列表下载。
 - 2026-06-26：下载接口改为返回任务列表；未勾选“只下载当前视频”时会先用 yt-dlp flat playlist 展开为多个单视频任务。封面现在始终写入平台目录的 `cover` 子目录并作为预览来源，勾选独立文件夹选项时视频会保存到按标题命名的子目录，同时复制一份封面到该目录；输出文件名会在标题后追加三位后缀以避免同名覆盖。
+- 2026-06-29：转换模块下拉按钮组 UI 优化（圆角统一、弹出动画、点击外部关闭）；下载命令显式添加 `--no-overwrites` 参数；一键更新依赖增加 GitHub 限流时通过 winget 降级更新 yt-dlp 的策略，ffmpeg 已是最新版时不再报错。

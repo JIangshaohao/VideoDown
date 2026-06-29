@@ -38,21 +38,93 @@ public class SystemService {
         DependencyUpdateResult update = new DependencyUpdateResult();
         update.setBeforeStatus(statusLine(status()));
 
-        appendRun(log, "yt-dlp", commandService.run(Arrays.asList(ytDlpCommand, "-U"), 180), false);
-        CommandService.CommandResult winget = commandService.run(Arrays.asList("winget", "--version"), 10);
-        if (winget.getExitCode() == 0) {
-            CommandService.CommandResult ffmpeg = commandService.run(Arrays.asList(
-                    "winget", "upgrade", "--id", "Gyan.FFmpeg", "-e",
-                    "--silent", "--disable-interactivity",
-                    "--accept-package-agreements", "--accept-source-agreements"), 300);
-            appendRun(log, "ffmpeg", ffmpeg, true);
-        } else {
-            log.append("ffmpeg: 未检测到 winget，已跳过自动升级。请手动更新 FFmpeg 后刷新状态。").append(System.lineSeparator());
-        }
+        updateYtDlp(log);
+        updateFfmpeg(log);
 
         update.setAfterStatus(statusLine(status()));
         update.setLog(log.toString());
         return update;
+    }
+
+    private void updateYtDlp(StringBuilder log) {
+        log.append("== yt-dlp ==").append(System.lineSeparator());
+        CommandService.CommandResult first = commandService.run(Arrays.asList(ytDlpCommand, "-U"), 180);
+        String output = cleanCommandOutput(joinOutput(first));
+        if (first.getExitCode() == 0 && !isRateLimitMessage(output)) {
+            log.append("exitCode: 0").append(System.lineSeparator());
+            if (!output.trim().isEmpty()) {
+                log.append(output.trim()).append(System.lineSeparator());
+            }
+            log.append(System.lineSeparator());
+            return;
+        }
+        if (isRateLimitMessage(output)) {
+            log.append("yt-dlp 自动更新遇到 GitHub API 限流 (HTTP 403)，尝试通过 winget 降级更新...").append(System.lineSeparator());
+            CommandService.CommandResult wingetCheck = commandService.run(Arrays.asList("winget", "--version"), 10);
+            if (wingetCheck.getExitCode() == 0) {
+                CommandService.CommandResult wingetUpdate = commandService.run(Arrays.asList(
+                        "winget", "upgrade", "--id", "yt-dlp.yt-dlp", "-e",
+                        "--silent", "--disable-interactivity",
+                        "--accept-package-agreements", "--accept-source-agreements"), 300);
+                String wingetOutput = cleanCommandOutput(joinOutput(wingetUpdate));
+                boolean noUpgrade = isNoUpgradeMessage(wingetOutput);
+                log.append("exitCode: ").append(noUpgrade ? 0 : wingetUpdate.getExitCode()).append(System.lineSeparator());
+                if (noUpgrade) {
+                    log.append("yt-dlp 已是最新版本 (winget 未发现可升级版本)。").append(System.lineSeparator());
+                } else if (wingetUpdate.getExitCode() != 0) {
+                    log.append("yt-dlp winget 更新失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+                }
+                if (!wingetOutput.trim().isEmpty()) {
+                    log.append(wingetOutput.trim()).append(System.lineSeparator());
+                }
+            } else {
+                log.append("未检测到 winget，无法降级更新。请稍后重试或手动执行 'yt-dlp -U'。").append(System.lineSeparator());
+            }
+        } else {
+            log.append("exitCode: ").append(first.getExitCode()).append(System.lineSeparator());
+            log.append("yt-dlp 更新失败，请稍后重试或手动执行 'yt-dlp -U'。").append(System.lineSeparator());
+            if (!output.trim().isEmpty()) {
+                log.append(output.trim()).append(System.lineSeparator());
+            }
+        }
+        log.append(System.lineSeparator());
+    }
+
+    private void updateFfmpeg(StringBuilder log) {
+        log.append("== ffmpeg ==").append(System.lineSeparator());
+        CommandService.CommandResult wingetCheck = commandService.run(Arrays.asList("winget", "--version"), 10);
+        if (wingetCheck.getExitCode() != 0) {
+            log.append("未检测到 winget，已跳过 ffmpeg 自动升级。请手动更新 FFmpeg。").append(System.lineSeparator());
+            log.append(System.lineSeparator());
+            return;
+        }
+        CommandService.CommandResult ffmpeg = commandService.run(Arrays.asList(
+                "winget", "upgrade", "--id", "Gyan.FFmpeg", "-e",
+                "--silent", "--disable-interactivity",
+                "--accept-package-agreements", "--accept-source-agreements"), 300);
+        String output = cleanCommandOutput(joinOutput(ffmpeg));
+        boolean noUpgrade = isNoUpgradeMessage(output);
+        log.append("exitCode: ").append(noUpgrade ? 0 : ffmpeg.getExitCode()).append(System.lineSeparator());
+        if (noUpgrade) {
+            log.append("FFmpeg 已是最新版本，无需升级。").append(System.lineSeparator());
+        } else if (ffmpeg.getExitCode() != 0) {
+            log.append("FFmpeg 升级失败，请手动通过 winget 或官网更新。").append(System.lineSeparator());
+        }
+        if (!output.trim().isEmpty()) {
+            log.append(output.trim()).append(System.lineSeparator());
+        }
+        log.append(System.lineSeparator());
+    }
+
+    private boolean isRateLimitMessage(String output) {
+        if (output == null) {
+            return false;
+        }
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("rate limit") ||
+                normalized.contains("403") ||
+                normalized.contains("rate_limit") ||
+                normalized.contains("ratelimit");
     }
 
     private void appendRun(StringBuilder log, String name, CommandService.CommandResult result, boolean wingetFfmpeg) {
