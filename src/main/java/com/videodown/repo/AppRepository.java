@@ -76,6 +76,8 @@ public class AppRepository {
         insertSettingIfMissing("maxConcurrency", "0");
         insertSettingIfMissing("noPlaylist", "true");
         insertSettingIfMissing("downloadThumbnail", "false");
+        jdbcTemplate.update("UPDATE download_tasks SET status = 'canceled', error_message = '服务重启，之前排队中的任务未自动恢复', finished_at = ? WHERE status = 'queued'",
+                Timestamp.from(Instant.now()));
         jdbcTemplate.update("UPDATE download_tasks SET status = 'failed', error_message = '服务重启，之前运行中的任务已停止', finished_at = ? WHERE status = 'running'",
                 Timestamp.from(Instant.now()));
         jdbcTemplate.update("UPDATE conversion_tasks SET status = 'failed', error_message = '服务重启，之前运行中的转换任务已停止', finished_at = ? WHERE status = 'running'",

@@ -9,17 +9,55 @@
 - Maven 3.x
 - yt-dlp
 - ffmpeg
-- Node.js，用于 yt-dlp 解析部分 YouTube 页面
+- Deno，优先作为 yt-dlp 的 JavaScript runtime
+- Node.js，Deno 不可用时作为 yt-dlp 的 JavaScript runtime 兜底
 
 当前默认配置：
 
-- 服务地址: `http://127.0.0.1:18080`
+- 默认 H2 服务地址: `http://127.0.0.1:18081`
+- MySQL profile 服务地址: `http://127.0.0.1:18080`
 - 默认下载目录: `downloads`
-- yt-dlp: 从系统 PATH 调用
-- ffmpeg: 从系统 PATH 调用
-- Node runtime: `E:\WorkSoft\nvm\nodejs\node.exe`
+- yt-dlp: `E:\WorkSoft\yt-dlp\yt-dlp.exe`
+- ffmpeg: `E:\WorkSoft\yt-dlp\ffmpeg.exe`
+- ffprobe: `E:\WorkSoft\yt-dlp\ffprobe.exe`
+- Deno: `E:\WorkSoft\yt-dlp\deno.exe`
+- Node runtime 兜底: `E:\WorkSoft\nvm\nodejs\node.exe`
 
-如 Node 路径变化，修改 `src/main/resources/application.yml` 中的 `app.js-runtime`。
+如工具路径变化，修改 `src/main/resources/application.yml` 和 `src/main/resources/application-mysql.yml` 中的 `app.yt-dlp-command`、`app.ffmpeg-command`、`app.ffprobe-command`、`app.deno-command`、`app.js-runtime`。
+
+## 依赖安装与统一管理
+
+推荐把项目依赖统一放到 `E:\WorkSoft\yt-dlp`，便于开源使用者复制、备份和排查问题。`start.bat` 会自动把该目录加入当前进程 PATH，并尝试把 PATH 或旧目录中的 `yt-dlp.exe`、`ffmpeg.exe`、`ffprobe.exe`、`deno.exe` 复制到该目录。
+
+推荐使用 winget 安装基础依赖：
+
+```powershell
+winget install -e --id yt-dlp.yt-dlp
+winget install -e --id Gyan.FFmpeg
+winget install -e --id DenoLand.Deno
+```
+
+如果 winget 安装后文件不在 `E:\WorkSoft\yt-dlp`，可以手动复制：
+
+```powershell
+New-Item -ItemType Directory -Force E:\WorkSoft\yt-dlp
+where yt-dlp
+where ffmpeg
+where ffprobe
+where deno
+Copy-Item "<上面 where 输出的 yt-dlp.exe 路径>" E:\WorkSoft\yt-dlp\yt-dlp.exe -Force
+Copy-Item "<上面 where 输出的 ffmpeg.exe 路径>" E:\WorkSoft\yt-dlp\ffmpeg.exe -Force
+Copy-Item "<上面 where 输出的 ffprobe.exe 路径>" E:\WorkSoft\yt-dlp\ffprobe.exe -Force
+Copy-Item "<上面 where 输出的 deno.exe 路径>" E:\WorkSoft\yt-dlp\deno.exe -Force
+```
+
+Deno 也可以按官方 PowerShell 方式安装：
+
+```powershell
+irm https://deno.land/install.ps1 | iex
+```
+
+安装后仍建议把 `deno.exe` 复制到 `E:\WorkSoft\yt-dlp\deno.exe`。如果没有 Deno，系统会自动回退到 `E:\WorkSoft\nvm\nodejs\node.exe`。设置页的“一键更新依赖”会尝试更新 `yt-dlp`、`ffmpeg` 和 `Deno`，并把 PATH 中的新版本同步回集中目录。
 
 ## 构建
 

@@ -17,4 +17,5 @@ app:
   yt-dlp-command: E:/WorkSoft/yt-dlp/yt-dlp.exe
   ffmpeg-command: E:/WorkSoft/yt-dlp/ffmpeg.exe
   ffprobe-command: E:/WorkSoft/yt-dlp/ffprobe.exe
+  deno-command: E:/WorkSoft/yt-dlp/deno.exe
   js-runtime: E:/WorkSoft/nvm/nodejs/node.exe

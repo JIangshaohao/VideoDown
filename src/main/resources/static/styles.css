@@ -411,6 +411,43 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     opacity: .55;
 }
 
+.button-spinner {
+    width: 15px;
+    height: 15px;
+    display: inline-block;
+    margin-right: 8px;
+    border: 2px solid rgba(255, 255, 255, .55);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin .75s linear infinite;
+    vertical-align: -2px;
+}
+
+.secondary .button-spinner,
+.task-actions .button-spinner {
+    border-color: rgba(31, 122, 215, .22);
+    border-top-color: var(--blue);
+}
+
+.button-spinner.small {
+    width: 13px;
+    height: 13px;
+    margin-right: 6px;
+    vertical-align: -2px;
+}
+
+button.loading {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 .icon-button {
     width: 40px;
     height: 40px;

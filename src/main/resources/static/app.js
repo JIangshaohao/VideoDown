@@ -19,6 +19,9 @@ const state = {
     conversionDeleteTarget: null,
     selectedTaskId: null,
     selectedTaskIds: new Set(),
+    taskActionIds: new Set(),
+    loadingTasks: false,
+    startingDownload: false,
     conversionSources: {},
     directoryPicker: {
         target: null,
@@ -182,7 +185,9 @@ async function loadStatus() {
         const status = await api('/api/system/status');
         const yt = status.ytDlp && status.ytDlp.available ? status.ytDlp.version : 'yt-dlp 不可用';
         const ff = status.ffmpeg && status.ffmpeg.available ? status.ffmpeg.version : 'ffmpeg 不可用';
-        strip.textContent = `Java ${status.javaVersion} | ${yt} | ${ff}`;
+        const deno = status.deno && status.deno.available ? status.deno.version : 'Deno 不可用';
+        const runtime = status.jsRuntime || '-';
+        strip.textContent = `Java ${status.javaVersion} | ${yt} | ${ff} | ${deno} | JS runtime: ${runtime}`;
     } catch (error) {
         strip.textContent = `系统检测失败: ${error.message}`;
     }
@@ -224,9 +229,10 @@ async function updateDependencies() {
     const button = document.getElementById('updateDependencies');
     const log = document.getElementById('dependencyUpdateLog');
     button.disabled = true;
-    button.textContent = '更新中...';
+    button.classList.add('loading');
+    button.innerHTML = '<span class="button-spinner"></span>更新中...';
     log.classList.remove('hidden');
-    log.textContent = '正在检查并更新 yt-dlp / ffmpeg，请稍候...\n这可能需要几十秒时间。';
+    log.textContent = '正在检查并更新 yt-dlp / ffmpeg / Deno，请稍候...\n这可能需要几十秒时间。';
     try {
         const result = await api('/api/system/update-dependencies', {method: 'POST'});
         const lines = [];
@@ -244,6 +250,7 @@ async function updateDependencies() {
         log.textContent = '更新失败: ' + error.message;
     } finally {
         button.disabled = false;
+        button.classList.remove('loading');
         button.textContent = '一键更新依赖';
     }
 }
@@ -261,6 +268,8 @@ function renderConcurrencySelect(settings) {
 }
 
 async function loadTasks() {
+    if (state.loadingTasks) return;
+    state.loadingTasks = true;
     try {
         const query = document.getElementById('searchInput').value.trim();
         const params = new URLSearchParams({
@@ -276,14 +285,17 @@ async function loadTasks() {
         state.page = response.page || 1;
         state.pageSize = response.pageSize || state.pageSize;
         state.totalPages = response.totalPages || 1;
+        pruneSelectionToCurrentPage();
         renderTasks();
         state.tasks.forEach(task => {
-            if ((task.status === 'running' || task.status === 'queued') && !state.eventSources[task.id]) {
+            if (task.status === 'running' && !state.eventSources[task.id]) {
                 subscribeTask(task.id);
             }
         });
     } catch (error) {
         console.error(error);
+    } finally {
+        state.loadingTasks = false;
     }
 }
 
@@ -373,12 +385,14 @@ function taskHtml(task) {
     const percent = Math.max(0, Math.min(100, Number(task.progressPercent || 0)));
     const statusClass = `status-${task.status}`;
     const canCancel = task.status === 'running' || task.status === 'queued';
-    const canDelete = task.status !== 'running';
+    const canDelete = true;
     const canRedownload = task.status === 'completed' || task.status === 'failed' || task.status === 'canceled';
     const canOpen = !!(task.outputPath || task.saveDir);
     const fileText = task.fileName ? `${task.fileName} · ${formatBytes(task.fileSizeBytes || 0)}` : '';
     const checked = state.selectedTaskIds.has(task.id) ? 'checked' : '';
-    const disabledSelect = canDelete ? '' : 'disabled';
+    const busy = state.taskActionIds.has(task.id);
+    const busyAttrs = busy ? 'disabled aria-busy="true"' : '';
+    const disabledSelect = busy ? 'disabled' : '';
     const active = task.id === state.selectedTaskId ? ' active' : '';
     return `
         <article class="task${active}" data-task-id="${escapeAttr(task.id)}">
@@ -401,11 +415,12 @@ function taskHtml(task) {
                 </div>
                 ${task.errorMessage ? `<div class="task-message status-failed">${escapeHtml(task.errorMessage)}</div>` : ''}
                 <div class="task-actions">
-                    ${canCancel ? `<button data-cancel="${task.id}">取消</button>` : ''}
-                    ${canRedownload ? `<button data-redownload="${task.id}">再次下载</button>` : ''}
-                    ${canOpen ? `<button class="icon-action" data-open-location="${task.id}" title="打开所在文件夹">📁</button>` : ''}
-                    ${canDelete ? `<button data-delete="${task.id}">删除</button>` : ''}
-                    <button data-log="${task.id}">日志</button>
+                    ${busy ? `<button disabled><span class="button-spinner small"></span>处理中</button>` : ''}
+                    ${canCancel && !busy ? `<button data-cancel="${task.id}" ${busyAttrs}>取消</button>` : ''}
+                    ${canRedownload && !busy ? `<button data-redownload="${task.id}" ${busyAttrs}>再次下载</button>` : ''}
+                    ${canOpen && !busy ? `<button class="icon-action" data-open-location="${task.id}" title="打开所在文件夹" ${busyAttrs}>📁</button>` : ''}
+                    ${canDelete && !busy ? `<button data-delete="${task.id}" ${busyAttrs}>删除</button>` : ''}
+                    <button data-log="${task.id}" ${busyAttrs}>日志</button>
                 </div>
             </div>
         </article>
@@ -559,7 +574,7 @@ function subscribeTask(id) {
         } else if (index >= 0 && !belongs) {
             loadTasks();
         }
-        if (!['queued', 'running'].includes(task.status)) {
+        if (task.status !== 'running') {
             source.close();
             delete state.eventSources[id];
             loadTasks();
@@ -666,14 +681,15 @@ async function probeUrl() {
         });
         renderProbe(state.probe);
         hint.textContent = '解析完成，可以选择下载参数';
-        document.getElementById('urlEntry').classList.add('hidden');
         return state.probe;
     } catch (error) {
         hint.textContent = error.message;
         return null;
     } finally {
         document.getElementById('parseState').classList.add('hidden');
-        document.getElementById('startDownload').disabled = false;
+        if (!state.startingDownload) {
+            document.getElementById('startDownload').disabled = false;
+        }
     }
 }
 
@@ -722,6 +738,12 @@ function resetResolutionSelect(resolutions) {
 
 async function startDownload() {
     const hint = document.getElementById('pasteHint');
+    const button = document.getElementById('startDownload');
+    if (state.startingDownload) return;
+    state.startingDownload = true;
+    button.disabled = true;
+    button.classList.add('loading');
+    button.innerHTML = '<span class="button-spinner"></span>正在创建...';
     try {
         const urls = getUrls();
         if (!urls.length) {
@@ -758,13 +780,18 @@ async function startDownload() {
             });
             collectCreatedTasks(created, result);
         }
-        created.forEach(task => subscribeTask(task.id));
+        created.filter(task => task.status === 'running').forEach(task => subscribeTask(task.id));
         state.activeStatus = 'in_progress';
         state.page = 1;
         closeModal('pasteModal');
         await loadTasks();
     } catch (error) {
         hint.textContent = error.message;
+    } finally {
+        state.startingDownload = false;
+        button.disabled = false;
+        button.classList.remove('loading');
+        button.textContent = '开始下载';
     }
 }
 
@@ -786,8 +813,15 @@ function downloadOptions() {
 }
 
 async function cancelTask(id) {
-    await api(`/api/downloads/${id}/cancel`, {method: 'POST'});
-    await loadTasks();
+    if (state.taskActionIds.has(id)) return;
+    state.taskActionIds.add(id);
+    renderTasks();
+    try {
+        await api(`/api/downloads/${id}/cancel`, {method: 'POST'});
+    } finally {
+        state.taskActionIds.delete(id);
+        await loadTasks();
+    }
 }
 
 async function openLocation(task) {
@@ -829,17 +863,36 @@ async function confirmDelete() {
     if (!targets.length) return;
     const deleteFile = document.getElementById('deleteFileCheck').checked;
     const hint = document.getElementById('deleteHint');
+    const button = document.getElementById('confirmDelete');
     hint.textContent = '';
+    button.disabled = true;
+    button.classList.add('loading');
+    button.innerHTML = '<span class="button-spinner"></span>删除中...';
+    targets.forEach(task => state.taskActionIds.add(task.id));
+    renderTasks();
+    const errors = [];
     try {
         for (const task of targets) {
+            try {
             await api(`/api/downloads/${encodeURIComponent(task.id)}?deleteFile=${deleteFile}`, {method: 'DELETE'});
             state.selectedTaskIds.delete(task.id);
+            } catch (error) {
+                errors.push(`${task.title || task.url || task.id}: ${error.message}`);
+            }
+            state.taskActionIds.delete(task.id);
         }
-        closeModal('deleteModal');
-        state.deleteTargets = [];
         await loadTasks();
-    } catch (error) {
-        hint.textContent = error.message;
+        if (errors.length) {
+            hint.textContent = `已处理 ${targets.length - errors.length} 个，失败 ${errors.length} 个：${errors.slice(0, 3).join('；')}`;
+        } else {
+            closeModal('deleteModal');
+            state.deleteTargets = [];
+        }
+    } finally {
+        targets.forEach(task => state.taskActionIds.delete(task.id));
+        button.disabled = false;
+        button.classList.remove('loading');
+        button.textContent = '删除';
     }
 }
 
@@ -1067,7 +1120,7 @@ function renderSelectionControls() {
 }
 
 function deletableTasks() {
-    return state.tasks.filter(task => task.status !== 'running');
+    return state.tasks;
 }
 
 function selectedOrVisibleDeletableTasks() {
@@ -1081,8 +1134,20 @@ function openBulkDeleteModal() {
     state.deleteTargets = targets;
     document.getElementById('deleteFileCheck').checked = false;
     document.getElementById('deleteTitle').textContent = `将删除 ${targets.length} 个任务`;
-    document.getElementById('deletePath').textContent = targets.length === 1 ? (targets[0].outputPath || '') : '';
+    const runningCount = targets.filter(task => task.status === 'running' || task.status === 'queued').length;
+    document.getElementById('deletePath').textContent = targets.length === 1
+        ? (targets[0].outputPath || '')
+        : (runningCount ? `包含 ${runningCount} 个进行中/排队任务，删除时会先取消。` : '');
     openModal('deleteModal');
+}
+
+function pruneSelectionToCurrentPage() {
+    const visibleIds = new Set(state.tasks.map(task => task.id));
+    Array.from(state.selectedTaskIds).forEach(id => {
+        if (!visibleIds.has(id)) {
+            state.selectedTaskIds.delete(id);
+        }
+    });
 }
 
 function toggleConvertAddMenu(event) {

@@ -30,11 +30,15 @@ public class SystemService {
     @Value("${app.ffprobe-command:ffprobe}")
     private String ffprobeCommand;
 
+    @Value("${app.deno-command:E:/WorkSoft/yt-dlp/deno.exe}")
+    private String denoCommand;
+
     @Value("${app.js-runtime:node}")
     private String nodeJsRuntime;
 
     /** 缓存 Deno 检测结果，避免每次调用都探测 */
     private volatile boolean denoAvailable = false;
+    private volatile String denoRuntimeCommand = null;
     private volatile String cachedJsRuntimeArg = null;
 
     public SystemService(CommandService commandService) {
@@ -43,7 +47,8 @@ public class SystemService {
 
     @PostConstruct
     public void detectRuntimes() {
-        denoAvailable = detectDeno();
+        denoRuntimeCommand = resolveDenoCommand(true);
+        denoAvailable = denoRuntimeCommand != null;
         cachedJsRuntimeArg = buildJsRuntimeArg();
     }
 
@@ -63,12 +68,38 @@ public class SystemService {
         return denoAvailable;
     }
 
-    private boolean detectDeno() {
-        CommandService.CommandResult result = commandService.run(Arrays.asList("deno", "--version"), 8);
-        return result.getExitCode() == 0;
+    private String resolveDenoCommand(boolean allowMigration) {
+        String configured = normalizeCommand(denoCommand);
+        if (isCommandAvailable(configured)) {
+            return configured;
+        }
+        if (allowMigration && copyLegacyDenoToManagedPath()) {
+            if (isCommandAvailable(configured)) {
+                return configured;
+            }
+        }
+        String pathCommand = findCommandOnPath("deno.exe");
+        if (pathCommand != null && isCommandAvailable(pathCommand)) {
+            if (allowMigration && copyToManagedPath(pathCommand)) {
+                if (isCommandAvailable(configured)) {
+                    return configured;
+                }
+            }
+            return pathCommand;
+        }
+        if (isCommandAvailable("deno")) {
+            return "deno";
+        }
+        return null;
     }
 
     private String buildJsRuntimeArg() {
+        if (denoAvailable && denoRuntimeCommand != null) {
+            if ("deno".equalsIgnoreCase(denoRuntimeCommand)) {
+                return "deno";
+            }
+            return "deno:" + denoRuntimeCommand;
+        }
         if (denoAvailable) {
             return "deno";
         }
@@ -80,7 +111,7 @@ public class SystemService {
         status.setJavaVersion(System.getProperty("java.version"));
         status.setYtDlp(checkTool(ytDlpCommand, "--version"));
         status.setFfmpeg(checkTool(ffmpegCommand, "-version"));
-        status.setDeno(checkTool("deno", "--version"));
+        status.setDeno(checkTool(denoRuntimeCommand == null ? denoCommand : denoRuntimeCommand, "--version"));
         status.setJsRuntime(resolveJsRuntimeArg());
         return status;
     }
@@ -92,7 +123,9 @@ public class SystemService {
 
         updateYtDlp(log);
         updateFfmpeg(log);
+        updateDeno(log);
 
+        detectRuntimes();
         update.setAfterStatus(statusLine(status()));
         update.setLog(log.toString());
         return update;
@@ -125,7 +158,25 @@ public class SystemService {
                 if (noUpgrade) {
                     log.append("yt-dlp 已是最新版本 (winget 未发现可升级版本)。").append(System.lineSeparator());
                 } else if (wingetUpdate.getExitCode() != 0) {
-                    log.append("yt-dlp winget 更新失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+                    if (isPackageNotInstalledMessage(wingetOutput)) {
+                        log.append("winget 未发现已安装的 yt-dlp，尝试通过 winget install 安装/修复...").append(System.lineSeparator());
+                        CommandService.CommandResult wingetInstall = commandService.run(Arrays.asList(
+                                "winget", "install", "--id", "yt-dlp.yt-dlp", "-e",
+                                "--silent", "--disable-interactivity",
+                                "--accept-package-agreements", "--accept-source-agreements"), 300);
+                        String installOutput = cleanCommandOutput(joinOutput(wingetInstall));
+                        log.append("install exitCode: ").append(wingetInstall.getExitCode()).append(System.lineSeparator());
+                        if (wingetInstall.getExitCode() == 0 || isAlreadyInstalledMessage(installOutput)) {
+                            syncToolBinary(ytDlpCommand, log);
+                        } else {
+                            log.append("yt-dlp winget 安装/修复失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+                        }
+                        if (!installOutput.trim().isEmpty()) {
+                            wingetOutput = wingetOutput + System.lineSeparator() + installOutput;
+                        }
+                    } else {
+                        log.append("yt-dlp winget 更新失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+                    }
                 } else {
                     syncToolBinary(ytDlpCommand, log);
                 }
@@ -143,6 +194,61 @@ public class SystemService {
             }
         }
         log.append(System.lineSeparator());
+    }
+
+    private void updateDeno(StringBuilder log) {
+        log.append("== Deno ==").append(System.lineSeparator());
+        String runtime = resolveDenoCommand(true);
+        if (runtime != null) {
+            CommandService.CommandResult upgrade = commandService.run(Arrays.asList(runtime, "upgrade"), 300);
+            String output = cleanCommandOutput(joinOutput(upgrade));
+            log.append("exitCode: ").append(upgrade.getExitCode()).append(System.lineSeparator());
+            if (upgrade.getExitCode() != 0) {
+                log.append("Deno 自更新失败，尝试通过 winget 更新或安装。").append(System.lineSeparator());
+                updateDenoWithWinget(log);
+            } else if (!output.trim().isEmpty()) {
+                log.append(output.trim()).append(System.lineSeparator());
+            }
+            syncToolBinary(denoCommand, log);
+        } else {
+            log.append("未检测到 Deno，尝试通过 winget 安装。").append(System.lineSeparator());
+            updateDenoWithWinget(log);
+        }
+        denoRuntimeCommand = resolveDenoCommand(true);
+        denoAvailable = denoRuntimeCommand != null;
+        cachedJsRuntimeArg = buildJsRuntimeArg();
+        log.append(System.lineSeparator());
+    }
+
+    private void updateDenoWithWinget(StringBuilder log) {
+        CommandService.CommandResult wingetCheck = commandService.run(Arrays.asList("winget", "--version"), 10);
+        if (wingetCheck.getExitCode() != 0) {
+            log.append("未检测到 winget，已跳过 Deno 自动安装/升级。").append(System.lineSeparator());
+            return;
+        }
+        CommandService.CommandResult wingetUpdate = commandService.run(Arrays.asList(
+                "winget", "upgrade", "--id", "DenoLand.Deno", "-e",
+                "--silent", "--disable-interactivity",
+                "--accept-package-agreements", "--accept-source-agreements"), 300);
+        String output = cleanCommandOutput(joinOutput(wingetUpdate));
+        boolean noUpgrade = isNoUpgradeMessage(output);
+        if (wingetUpdate.getExitCode() != 0 && !noUpgrade) {
+            CommandService.CommandResult wingetInstall = commandService.run(Arrays.asList(
+                    "winget", "install", "--id", "DenoLand.Deno", "-e",
+                    "--silent", "--disable-interactivity",
+                    "--accept-package-agreements", "--accept-source-agreements"), 300);
+            output = output + System.lineSeparator() + cleanCommandOutput(joinOutput(wingetInstall));
+            log.append("exitCode: ").append(wingetInstall.getExitCode()).append(System.lineSeparator());
+        } else {
+            log.append("exitCode: ").append(noUpgrade ? 0 : wingetUpdate.getExitCode()).append(System.lineSeparator());
+        }
+        if (noUpgrade) {
+            log.append("Deno 已是最新版本 (winget 未发现可升级版本)。").append(System.lineSeparator());
+        }
+        syncToolBinary(denoCommand, log);
+        if (!output.trim().isEmpty()) {
+            log.append(output.trim()).append(System.lineSeparator());
+        }
     }
 
     private void updateFfmpeg(StringBuilder log) {
@@ -163,7 +269,26 @@ public class SystemService {
         if (noUpgrade) {
             log.append("FFmpeg 已是最新版本，无需升级。").append(System.lineSeparator());
         } else if (ffmpeg.getExitCode() != 0) {
-            log.append("FFmpeg 升级失败，请手动通过 winget 或官网更新。").append(System.lineSeparator());
+            if (isPackageNotInstalledMessage(output)) {
+                log.append("winget 未发现已安装的 FFmpeg，尝试通过 winget install 安装/修复...").append(System.lineSeparator());
+                CommandService.CommandResult install = commandService.run(Arrays.asList(
+                        "winget", "install", "--id", "Gyan.FFmpeg", "-e",
+                        "--silent", "--disable-interactivity",
+                        "--accept-package-agreements", "--accept-source-agreements"), 300);
+                String installOutput = cleanCommandOutput(joinOutput(install));
+                log.append("install exitCode: ").append(install.getExitCode()).append(System.lineSeparator());
+                if (install.getExitCode() == 0 || isAlreadyInstalledMessage(installOutput)) {
+                    syncToolBinary(ffmpegCommand, log);
+                    syncToolBinary(ffprobeCommand, log);
+                } else {
+                    log.append("FFmpeg 安装/修复失败，请手动通过 winget 或官网更新。").append(System.lineSeparator());
+                }
+                if (!installOutput.trim().isEmpty()) {
+                    output = output + System.lineSeparator() + installOutput;
+                }
+            } else {
+                log.append("FFmpeg 升级失败，请手动通过 winget 或官网更新。").append(System.lineSeparator());
+            }
         } else {
             syncToolBinary(ffmpegCommand, log);
             syncToolBinary(ffprobeCommand, log);
@@ -248,6 +373,27 @@ public class SystemService {
                 output.contains("没有可用的较新的包版本");
     }
 
+    private boolean isPackageNotInstalledMessage(String output) {
+        if (output == null) {
+            return false;
+        }
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("no installed package found") ||
+                normalized.contains("no installed package") ||
+                output.contains("找不到与输入条件匹配的已安装程序包") ||
+                output.contains("找不到已安装的程序包");
+    }
+
+    private boolean isAlreadyInstalledMessage(String output) {
+        if (output == null) {
+            return false;
+        }
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("already installed") ||
+                output.contains("已安装") ||
+                output.contains("已存在");
+    }
+
     private String statusLine(SystemStatus status) {
         return "Java " + status.getJavaVersion() + " | " +
                 "yt-dlp " + toolText(status.getYtDlp()) + " | " +
@@ -275,6 +421,9 @@ public class SystemService {
             Path managedDir = configuredPath.getParent();
             if (managedDir == null) {
                 return;
+            }
+            if (!Files.exists(managedDir)) {
+                Files.createDirectories(managedDir);
             }
             String managedDirNorm = managedDir.toRealPath().toString().toLowerCase(Locale.ROOT);
 
@@ -309,8 +458,95 @@ public class SystemService {
         }
     }
 
+    private boolean isCommandAvailable(String command) {
+        if (command == null || command.trim().isEmpty()) {
+            return false;
+        }
+        CommandService.CommandResult result = commandService.run(Arrays.asList(command, "--version"), 8);
+        return result.getExitCode() == 0;
+    }
+
+    private String findCommandOnPath(String fileName) {
+        CommandService.CommandResult whereResult = commandService.run(Arrays.asList("where", fileName), 8);
+        if (whereResult.getExitCode() != 0 || whereResult.getOutput() == null) {
+            return null;
+        }
+        String[] lines = whereResult.getOutput().split("\\r?\\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty()) {
+                return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private boolean copyLegacyDenoToManagedPath() {
+        Path legacy = legacyDenoPath();
+        return legacy != null && copyToManagedPath(legacy.toString());
+    }
+
+    private boolean copyToManagedPath(String source) {
+        try {
+            Path sourcePath = Paths.get(source);
+            if (!Files.exists(sourcePath) || Files.isDirectory(sourcePath)) {
+                return false;
+            }
+            Path target = Paths.get(denoCommand);
+            Path parent = target.getParent();
+            if (parent != null && !Files.exists(parent)) {
+                Files.createDirectories(parent);
+            }
+            Files.copy(sourcePath, target, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private Path legacyDenoPath() {
+        String userHome = System.getProperty("user.home");
+        if (userHome == null || userHome.trim().isEmpty()) {
+            return null;
+        }
+        Path base = Paths.get(userHome, "AppData", "Roaming", "4K Video YouDownSet", "deps", "deno");
+        if (!Files.isDirectory(base)) {
+            return null;
+        }
+        try {
+            final List<Path> matches = new ArrayList<Path>();
+            Files.walk(base, 3)
+                    .filter(path -> "deno.exe".equalsIgnoreCase(path.getFileName().toString()))
+                    .forEach(path -> matches.add(path));
+            if (matches.isEmpty()) {
+                return null;
+            }
+            matches.sort((a, b) -> Long.compare(fileModifiedTime(b), fileModifiedTime(a)));
+            return matches.get(0);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private long fileModifiedTime(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private String normalizeCommand(String command) {
+        return command == null || command.trim().isEmpty() ? null : command.trim();
+    }
+
     private ToolStatus checkTool(String command, String versionArg) {
         ToolStatus status = new ToolStatus();
+        if (command == null || command.trim().isEmpty()) {
+            status.setAvailable(false);
+            status.setError("未配置命令路径");
+            return status;
+        }
         CommandService.CommandResult result = commandService.run(Arrays.asList(command, versionArg), 10);
         if (result.getExitCode() == 0) {
             status.setAvailable(true);

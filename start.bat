@@ -30,6 +30,7 @@ if exist "%TOOL_DIR%" (
 call :migrate_tool yt-dlp.exe
 call :migrate_tool ffmpeg.exe
 call :migrate_tool ffprobe.exe
+call :migrate_deno
 goto :migrate_done
 
 :migrate_tool
@@ -60,11 +61,39 @@ if defined _TOOL_SRC (
     echo [WARN] 未在 PATH 中找到 !_TOOL_NAME!，请手动将其放入 %TOOL_DIR%
 )
 goto :eof
+
+:migrate_deno
+if exist "%TOOL_DIR%\deno.exe" (
+    echo [INFO] deno.exe 已存在于集中目录，跳过。
+    goto :eof
+)
+set "_DENO_LEGACY=%APPDATA%\4K Video YouDownSet\deps\deno\deno-v2.8.3\deno.exe"
+if exist "!_DENO_LEGACY!" (
+    echo [INFO] 从旧依赖目录发现 deno.exe，正在复制到集中目录...
+    copy "!_DENO_LEGACY!" "%TOOL_DIR%\deno.exe" >nul 2>&1
+    if not errorlevel 1 (
+        echo [INFO] 已复制 deno.exe 到 %TOOL_DIR%
+        goto :eof
+    )
+    echo [WARN] 复制 deno.exe 失败，将继续尝试从 PATH 或 winget 获取。
+)
+call :migrate_tool deno.exe
+goto :eof
 :migrate_done
 
 :: ========================================================
 :: Deno 环境检测（yt-dlp 优先使用 Deno 作为 JS runtime）
 :: ========================================================
+if exist "%TOOL_DIR%\deno.exe" (
+    "%TOOL_DIR%\deno.exe" --version >nul 2>&1
+    if %ERRORLEVEL%==0 (
+        for /f "tokens=*" %%v in ('"%TOOL_DIR%\deno.exe" --version 2^>nul') do (
+            echo [INFO] 已检测到集中目录 Deno: %%v
+            goto :deno_ok
+        )
+    )
+)
+
 where deno >nul 2>&1
 if %ERRORLEVEL%==0 (
     for /f "tokens=*" %%v in ('deno --version 2^>nul') do (
@@ -84,6 +113,7 @@ if %ERRORLEVEL%==0 (
         where deno >nul 2>&1
         if %ERRORLEVEL%==0 (
             echo [INFO] Deno 安装成功，已加入 PATH。
+            call :migrate_tool deno.exe
         ) else (
             echo [WARN] Deno 安装成功，但当前会话未找到 deno，请重启终端或手动将其加入 PATH。
         )

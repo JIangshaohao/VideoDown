@@ -55,7 +55,6 @@ public class DownloadService {
     private final Map<String, Integer> detectedHeights = new ConcurrentHashMap<String, Integer>();
     private final Object schedulerLock = new Object();
     private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%.*?(?: at\\s+(.+?))?(?: ETA\\s+([^\\s]+))?$");
-    private static final int MAX_PLAYLIST_TASKS = 200;
     private static final int MAX_SAFE_NAME_LENGTH = 96;
     private int activeCount = 0;
 
@@ -84,10 +83,8 @@ public class DownloadService {
 
     @PostConstruct
     public void init() {
-        for (DownloadTask task : repository.listQueuedTasks()) {
-            pending.add(task.getId());
-        }
-        schedule();
+        // Queued task execution is intentionally in-memory only. Old queued rows are
+        // marked canceled during repository startup so a reboot never resumes a queue.
     }
 
     @PreDestroy
@@ -165,7 +162,7 @@ public class DownloadService {
     }
 
     public DownloadListResponse list(String statusGroup, String query, Integer page, Integer pageSize) {
-        int normalizedPageSize = pageSize == null ? 20 : Math.max(1, Math.min(100, pageSize.intValue()));
+        int normalizedPageSize = pageSize == null ? 20 : Math.max(1, Math.min(500, pageSize.intValue()));
         int normalizedPage = page == null ? 1 : Math.max(1, page.intValue());
         String group = normalizeStatusGroup(statusGroup);
         long total = repository.countTasks(group, query);
@@ -193,6 +190,7 @@ public class DownloadService {
         if (process != null) {
             process.destroyForcibly();
         }
+        pending.remove(id);
         if ("queued".equals(task.getStatus()) || "running".equals(task.getStatus())) {
             task.setStatus("canceled");
             task.setFinishedAt(Instant.now());
@@ -231,10 +229,18 @@ public class DownloadService {
             throw new IllegalArgumentException("任务不存在");
         }
         if ("running".equals(task.getStatus()) || processes.containsKey(id)) {
-            throw new IllegalArgumentException("进行中的任务不能删除，请先取消任务");
+            Process process = processes.get(id);
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            task.setStatus("canceled");
+            task.setFinishedAt(Instant.now());
+            appendLog(task, "删除任务前自动取消运行中的任务");
+            repository.updateTask(task);
+            emit(task);
         }
         pending.remove(id);
-        if (deleteFile) {
+        if (deleteFile && hasOutputReference(task)) {
             deleteOutputFile(task);
         }
         repository.deleteTask(id);
@@ -328,11 +334,12 @@ public class DownloadService {
             }
             int exitCode = process.waitFor();
             processes.remove(task.getId());
-            if ("canceled".equals(repository.findTask(task.getId()).getStatus())) {
+            DownloadTask latest = repository.findTask(task.getId());
+            if (latest == null || "canceled".equals(latest.getStatus())) {
                 return;
             }
             if (exitCode == 0) {
-                task = repository.findTask(task.getId());
+                task = latest;
                 task = ensureResolutionPrefix(task);
                 hydrateFileInfo(task);
                 locateCoverPath(task);
@@ -468,11 +475,7 @@ public class DownloadService {
             if (entries == null || !entries.isArray()) {
                 return items;
             }
-            int count = 0;
             for (JsonNode entry : entries) {
-                if (count >= MAX_PLAYLIST_TASKS) {
-                    break;
-                }
                 String itemUrl = firstText(entry, "webpage_url", "url");
                 if (itemUrl == null || itemUrl.trim().isEmpty()) {
                     continue;
@@ -491,7 +494,6 @@ public class DownloadService {
                     platform = text(root, "extractor_key");
                 }
                 items.add(copyRequest(request, itemUrl, text(entry, "title"), platform, longValue(entry, "duration")));
-                count++;
             }
         } catch (Exception ignored) {
             return new ArrayList<DownloadRequest>();
@@ -1199,6 +1201,17 @@ public class DownloadService {
         } catch (Exception e) {
             throw new IllegalArgumentException("删除本地文件失败: " + e.getMessage());
         }
+    }
+
+    private boolean hasOutputReference(DownloadTask task) {
+        if (task == null) {
+            return false;
+        }
+        if (task.getOutputPath() != null && !task.getOutputPath().trim().isEmpty()) {
+            return true;
+        }
+        VideoRecord record = repository.findVideoRecordByTaskId(task.getId());
+        return record != null && record.getOutputPath() != null && !record.getOutputPath().trim().isEmpty();
     }
 
     private void deleteCoverFile(DownloadTask task) {
