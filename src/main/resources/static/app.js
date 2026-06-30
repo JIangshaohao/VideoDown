@@ -711,6 +711,7 @@ function renderProbe(probe) {
 
 function renderResolutionOptions(probe) {
     const select = document.getElementById('resolutionSelect');
+    const current = select.value || 'best';
     if (probe.formats && probe.formats.length) {
         const groups = {};
         probe.formats.forEach(format => {
@@ -718,14 +719,16 @@ function renderResolutionOptions(probe) {
             groups[extension] = groups[extension] || [];
             groups[extension].push(format);
         });
-        select.innerHTML = Object.keys(groups).map(group => `
+        select.innerHTML = `<option value="best">最高画质</option>` + Object.keys(groups).map(group => `
             <optgroup label="${escapeAttr(group)}">
                 ${groups[group].map(format => `<option value="${escapeAttr(format.value)}">${escapeHtml(format.label)}</option>`).join('')}
             </optgroup>
         `).join('');
+        setSelectValue('resolutionSelect', current);
         return;
     }
     resetResolutionSelect(probe.resolutions || ['best']);
+    setSelectValue('resolutionSelect', current);
 }
 
 function resetResolutionSelect(resolutions) {
@@ -854,7 +857,9 @@ function openDeleteModal(task) {
     state.deleteTargets = [task];
     document.getElementById('deleteFileCheck').checked = false;
     document.getElementById('deleteTitle').textContent = task.title || task.fileName || task.url;
-    document.getElementById('deletePath').textContent = task.outputPath || '';
+    document.getElementById('deletePath').textContent = task.status === 'running'
+        ? '运行中的任务会先取消，并自动清理已下载的临时文件。'
+        : (task.outputPath || '');
     openModal('deleteModal');
 }
 
@@ -1137,7 +1142,7 @@ function openBulkDeleteModal() {
     const runningCount = targets.filter(task => task.status === 'running' || task.status === 'queued').length;
     document.getElementById('deletePath').textContent = targets.length === 1
         ? (targets[0].outputPath || '')
-        : (runningCount ? `包含 ${runningCount} 个进行中/排队任务，删除时会先取消。` : '');
+        : (runningCount ? `包含 ${runningCount} 个进行中/排队任务，删除时会先取消；运行中任务会自动清理临时文件。` : '');
     openModal('deleteModal');
 }
 

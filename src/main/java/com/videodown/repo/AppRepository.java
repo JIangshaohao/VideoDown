@@ -190,7 +190,7 @@ public class AppRepository {
     }
 
     public List<DownloadTask> listTasks() {
-        return jdbcTemplate.query("SELECT * FROM download_tasks ORDER BY created_at DESC", taskMapper());
+        return jdbcTemplate.query("SELECT * FROM download_tasks ORDER BY created_at ASC", taskMapper());
     }
 
     public List<DownloadTask> listTasks(String statusGroup, String query, int page, int pageSize) {
@@ -202,7 +202,7 @@ public class AppRepository {
         sql.append("FROM download_tasks t LEFT JOIN video_records r ON r.task_id = t.id WHERE ");
         appendStatusPredicate(sql, args, statusGroup);
         appendSearchPredicate(sql, args, query);
-        sql.append(" ORDER BY t.created_at DESC LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY t.created_at ASC LIMIT ? OFFSET ?");
         args.add(Integer.valueOf(pageSize));
         args.add(Integer.valueOf(Math.max(0, (page - 1) * pageSize)));
         return jdbcTemplate.query(sql.toString(), args.toArray(), taskWithRecordMapper());

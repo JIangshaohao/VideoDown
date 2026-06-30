@@ -26,10 +26,12 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -53,6 +55,7 @@ public class DownloadService {
     private final Map<String, Long> lastProgressWriteAt = new ConcurrentHashMap<String, Long>();
     private final Map<String, Double> lastProgressValue = new ConcurrentHashMap<String, Double>();
     private final Map<String, Integer> detectedHeights = new ConcurrentHashMap<String, Integer>();
+    private final Map<String, Path> activeVideoDirs = new ConcurrentHashMap<String, Path>();
     private final Object schedulerLock = new Object();
     private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%.*?(?: at\\s+(.+?))?(?: ETA\\s+([^\\s]+))?$");
     private static final int MAX_SAFE_NAME_LENGTH = 96;
@@ -188,14 +191,22 @@ public class DownloadService {
         }
         Process process = processes.get(id);
         if (process != null) {
-            process.destroyForcibly();
+            stopProcess(id);
         }
         pending.remove(id);
+        DownloadTask latestTask = repository.findTask(id);
+        if (latestTask != null) {
+            task = latestTask;
+        }
         if ("queued".equals(task.getStatus()) || "running".equals(task.getStatus())) {
+            boolean wasRunning = "running".equals(task.getStatus()) || process != null;
             task.setStatus("canceled");
             task.setFinishedAt(Instant.now());
             appendLog(task, "用户取消任务");
             repository.updateTask(task);
+            if (wasRunning) {
+                cleanupRunningArtifacts(task);
+            }
             emit(task);
         }
         return task;
@@ -229,14 +240,16 @@ public class DownloadService {
             throw new IllegalArgumentException("任务不存在");
         }
         if ("running".equals(task.getStatus()) || processes.containsKey(id)) {
-            Process process = processes.get(id);
-            if (process != null) {
-                process.destroyForcibly();
+            stopProcess(id);
+            DownloadTask latestTask = repository.findTask(id);
+            if (latestTask != null) {
+                task = latestTask;
             }
             task.setStatus("canceled");
             task.setFinishedAt(Instant.now());
             appendLog(task, "删除任务前自动取消运行中的任务");
             repository.updateTask(task);
+            cleanupRunningArtifacts(task);
             emit(task);
         }
         pending.remove(id);
@@ -313,6 +326,7 @@ public class DownloadService {
             fail(task, "无法创建视频目录: " + videoDir.getAbsolutePath());
             return;
         }
+        activeVideoDirs.put(task.getId(), videoDir.toPath());
 
         List<String> command = buildCommand(task, videoDir, coverDir);
         appendLog(task, "执行命令: " + printable(command));
@@ -366,6 +380,7 @@ public class DownloadService {
             lastProgressWriteAt.remove(task.getId());
             lastProgressValue.remove(task.getId());
             detectedHeights.remove(task.getId());
+            activeVideoDirs.remove(task.getId());
         }
     }
 
@@ -1176,6 +1191,40 @@ public class DownloadService {
         return normalized.matches("^(8K|4K|2K|1080P|720P|480P|360P)(\\s|-|_).*");
     }
 
+    private void stopProcess(String id) {
+        Process process = processes.get(id);
+        if (process == null) {
+            return;
+        }
+        try {
+            process.destroy();
+            if (!process.waitFor(1500L, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(3000L, TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        } catch (Exception ignored) {
+            process.destroyForcibly();
+        }
+    }
+
+    private void cleanupRunningArtifacts(DownloadTask task) {
+        if (task == null) {
+            return;
+        }
+        try {
+            int deleted = deleteTaskArtifacts(task, false);
+            if (deleted > 0) {
+                appendLog(task, "已清理取消任务留下的本地临时文件: " + deleted + " 项");
+            }
+        } catch (Exception e) {
+            appendLog(task, "清理取消任务本地文件失败: " + e.getMessage());
+        }
+        repository.updateTask(task);
+    }
+
     private void deleteOutputFile(DownloadTask task) {
         String outputPath = task.getOutputPath();
         if (outputPath == null || outputPath.trim().isEmpty()) {
@@ -1186,21 +1235,89 @@ public class DownloadService {
             throw new IllegalArgumentException("没有可删除的本地文件路径");
         }
         try {
-            Path path = new File(outputPath).toPath();
-            if (task.isDownloadThumbnail() && deleteVideoFolderIfSafe(task, path)) {
-                deleteCoverFile(task);
-                return;
-            }
-            if (Files.exists(path) && !Files.isRegularFile(path)) {
-                throw new IllegalArgumentException("目标不是普通文件，已停止删除: " + outputPath);
-            }
-            Files.deleteIfExists(path);
-            deleteCoverFile(task);
+            deleteTaskArtifacts(task, true);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("删除本地文件失败: " + e.getMessage());
         }
+    }
+
+    private int deleteTaskArtifacts(DownloadTask task, boolean requireOutputPath) throws Exception {
+        String outputPath = task.getOutputPath();
+        if (outputPath == null || outputPath.trim().isEmpty()) {
+            VideoRecord record = repository.findVideoRecordByTaskId(task.getId());
+            outputPath = record == null ? null : record.getOutputPath();
+        }
+        Path output = outputPath == null || outputPath.trim().isEmpty() ? null : new File(outputPath).toPath();
+        if (task.isDownloadThumbnail()) {
+            Path folder = activeVideoDirs.get(task.getId());
+            if (folder == null && output != null) {
+                folder = output.getParent();
+            }
+            int deleted = deleteFolderIfSafe(task, folder);
+            if (deleted > 0) {
+                deleteCoverFile(task);
+                return deleted;
+            }
+        }
+        if (output == null) {
+            if (requireOutputPath) {
+                throw new IllegalArgumentException("没有可删除的本地文件路径");
+            }
+            return 0;
+        }
+        if (Files.exists(output) && !Files.isRegularFile(output)) {
+            throw new IllegalArgumentException("目标不是普通文件，已停止删除: " + outputPath);
+        }
+        int deleted = deleteFileAndTemporarySiblings(task, output);
+        deleteCoverFile(task);
+        return deleted;
+    }
+
+    private int deleteFileAndTemporarySiblings(DownloadTask task, Path path) throws Exception {
+        if (path == null) {
+            return 0;
+        }
+        Path parent = path.getParent();
+        if (parent == null) {
+            return 0;
+        }
+        Set<Path> candidates = new LinkedHashSet<Path>();
+        candidates.add(path);
+        String fileName = path.getFileName().toString();
+        String marker = extractBracketId(fileName);
+        String stem = baseName(fileName);
+        candidates.add(parent.resolve(fileName + ".part"));
+        candidates.add(parent.resolve(fileName + ".ytdl"));
+        if (Files.exists(parent) && Files.isDirectory(parent)) {
+            try (Stream<Path> stream = Files.list(parent)) {
+                stream.filter(candidate -> Files.isRegularFile(candidate))
+                        .filter(candidate -> isRelatedTemporaryFile(candidate.getFileName().toString(), fileName, marker, stem))
+                        .forEach(candidate -> candidates.add(candidate));
+            }
+        }
+        int deleted = 0;
+        for (Path candidate : candidates) {
+            if (Files.exists(candidate) && Files.isRegularFile(candidate)) {
+                deletePathWithRetry(candidate);
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    private boolean isRelatedTemporaryFile(String name, String fileName, String marker, String stem) {
+        if (name == null || fileName == null) {
+            return false;
+        }
+        if (name.equals(fileName) || name.equals(fileName + ".part") || name.equals(fileName + ".ytdl") || name.startsWith(fileName + ".part")) {
+            return true;
+        }
+        if (marker != null && name.contains(marker)) {
+            return isPreviewFileName(name) || isImageFileName(name) || name.contains(".part") || name.endsWith(".ytdl");
+        }
+        return stem != null && name.startsWith(stem) && (name.contains(".part") || name.endsWith(".ytdl"));
     }
 
     private boolean hasOutputReference(DownloadTask task) {
@@ -1234,23 +1351,29 @@ public class DownloadService {
             return false;
         }
         Path folder = videoPath.getParent();
+        return deleteFolderIfSafe(task, folder) > 0;
+    }
+
+    private int deleteFolderIfSafe(DownloadTask task, Path folder) throws Exception {
         if (folder == null || !Files.isDirectory(folder)) {
-            return false;
+            return 0;
         }
         File platformDir = new File(task.getSaveDir(), platformService.safeFolderName(task.getPlatform()));
         Path base = platformDir.toPath().toRealPath();
         Path candidate = folder.toRealPath();
         if (!candidate.startsWith(base) || candidate.equals(base)) {
-            return false;
+            return 0;
         }
         List<Path> paths = new ArrayList<Path>();
         try (Stream<Path> stream = Files.walk(candidate)) {
             stream.sorted(Comparator.reverseOrder()).forEach(path -> paths.add(path));
         }
+        int deleted = 0;
         for (Path path : paths) {
             deletePathWithRetry(path);
+            deleted++;
         }
-        return true;
+        return deleted;
     }
 
     private void deletePathWithRetry(Path path) throws Exception {
