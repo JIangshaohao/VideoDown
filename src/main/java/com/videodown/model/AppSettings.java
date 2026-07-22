@@ -8,6 +8,8 @@ public class AppSettings {
     private int recommendedConcurrency;
     private boolean noPlaylist;
     private boolean downloadThumbnail;
+    private String cookiesFile;
+    private String cookiesFromBrowser;
 
     public String getDownloadDir() {
         return downloadDir;
@@ -63,5 +65,21 @@ public class AppSettings {
 
     public void setDownloadThumbnail(boolean downloadThumbnail) {
         this.downloadThumbnail = downloadThumbnail;
+    }
+
+    public String getCookiesFile() {
+        return cookiesFile;
+    }
+
+    public void setCookiesFile(String cookiesFile) {
+        this.cookiesFile = cookiesFile;
+    }
+
+    public String getCookiesFromBrowser() {
+        return cookiesFromBrowser;
+    }
+
+    public void setCookiesFromBrowser(String cookiesFromBrowser) {
+        this.cookiesFromBrowser = cookiesFromBrowser;
     }
 }

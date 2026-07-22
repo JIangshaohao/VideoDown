@@ -41,6 +41,9 @@ public class SystemService {
     private volatile String denoRuntimeCommand = null;
     private volatile String cachedJsRuntimeArg = null;
 
+    /** 缓存自动检测到的浏览器名称 */
+    private volatile String autoDetectedBrowser = null;
+
     public SystemService(CommandService commandService) {
         this.commandService = commandService;
     }
@@ -66,6 +69,51 @@ public class SystemService {
 
     public boolean isDenoAvailable() {
         return denoAvailable;
+    }
+
+    /**
+     * 自动检测系统中已安装的浏览器，用于 --cookies-from-browser。
+     * 检测顺序：Edge / Chrome / Firefox / Brave / Opera
+     * 结果会缓存，仅首次调用时检查文件系统。
+     *
+     * @return 浏览器名称（edge / chrome / firefox / brave / opera），未检测到时返回 null
+     */
+    public String autoDetectBrowser() {
+        if (autoDetectedBrowser != null) {
+            return autoDetectedBrowser.isEmpty() ? null : autoDetectedBrowser;
+        }
+        // 常见 Windows 浏览器安装路径，按推荐顺序检测
+        String[][] checks = {
+            {"edge",   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"},
+            {"edge",   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"},
+            {"chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"},
+            {"chrome", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"},
+            {"firefox", "C:\\Program Files\\Mozilla Firefox\\firefox.exe"},
+            {"firefox", "C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe"},
+            {"brave",  "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"},
+            {"opera",  "C:\\Program Files\\Opera\\launcher.exe"},
+        };
+        for (String[] check : checks) {
+            if (Files.exists(Paths.get(check[1]))) {
+                autoDetectedBrowser = check[0];
+                return check[0];
+            }
+        }
+        // 兜底：通过 PATH 查找浏览器命令行
+        String[][] pathChecks = {
+            {"edge",   "msedge.exe"},
+            {"chrome", "chrome.exe"},
+            {"firefox", "firefox.exe"},
+        };
+        for (String[] check : pathChecks) {
+            String found = findCommandOnPath(check[1]);
+            if (found != null) {
+                autoDetectedBrowser = check[0];
+                return check[0];
+            }
+        }
+        autoDetectedBrowser = "";
+        return null;
     }
 
     private String resolveDenoCommand(boolean allowMigration) {
@@ -133,67 +181,223 @@ public class SystemService {
 
     private void updateYtDlp(StringBuilder log) {
         log.append("== yt-dlp ==").append(System.lineSeparator());
+
+        // 记录更新前版本
+        String beforeVersion = getCurrentVersion(ytDlpCommand);
+        log.append("当前版本: ").append(beforeVersion == null ? "未知" : beforeVersion).append(System.lineSeparator());
+
+        // 第一步：yt-dlp -U 自更新
         CommandService.CommandResult first = commandService.run(Arrays.asList(ytDlpCommand, "-U"), 180);
         String output = cleanCommandOutput(joinOutput(first));
-        if (first.getExitCode() == 0 && !isRateLimitMessage(output)) {
-            log.append("exitCode: 0").append(System.lineSeparator());
+        boolean selfUpdateSuccess = first.getExitCode() == 0 && !isRateLimitMessage(output) && !isUpdateFailedMessage(output);
+
+        if (selfUpdateSuccess) {
+            String afterVersion = getCurrentVersion(ytDlpCommand);
+            log.append("yt-dlp -U 执行成功").append(System.lineSeparator());
+            if (afterVersion != null && !afterVersion.equals(beforeVersion)) {
+                log.append("更新后版本: ").append(afterVersion).append(System.lineSeparator());
+            } else {
+                log.append("版本未变化 (").append(afterVersion == null ? "未知" : afterVersion).append(")，可能已是最新或未实际更新").append(System.lineSeparator());
+            }
             if (!output.trim().isEmpty()) {
                 log.append(output.trim()).append(System.lineSeparator());
             }
             syncToolBinary(ytDlpCommand, log);
-            log.append(System.lineSeparator());
-            return;
-        }
-        if (isRateLimitMessage(output)) {
-            log.append("yt-dlp 自动更新遇到 GitHub API 限流 (HTTP 403)，尝试通过 winget 降级更新...").append(System.lineSeparator());
-            CommandService.CommandResult wingetCheck = commandService.run(Arrays.asList("winget", "--version"), 10);
-            if (wingetCheck.getExitCode() == 0) {
-                CommandService.CommandResult wingetUpdate = commandService.run(Arrays.asList(
-                        "winget", "upgrade", "--id", "yt-dlp.yt-dlp", "-e",
-                        "--silent", "--disable-interactivity",
-                        "--accept-package-agreements", "--accept-source-agreements"), 300);
-                String wingetOutput = cleanCommandOutput(joinOutput(wingetUpdate));
-                boolean noUpgrade = isNoUpgradeMessage(wingetOutput);
-                log.append("exitCode: ").append(noUpgrade ? 0 : wingetUpdate.getExitCode()).append(System.lineSeparator());
-                if (noUpgrade) {
-                    log.append("yt-dlp 已是最新版本 (winget 未发现可升级版本)。").append(System.lineSeparator());
-                } else if (wingetUpdate.getExitCode() != 0) {
-                    if (isPackageNotInstalledMessage(wingetOutput)) {
-                        log.append("winget 未发现已安装的 yt-dlp，尝试通过 winget install 安装/修复...").append(System.lineSeparator());
-                        CommandService.CommandResult wingetInstall = commandService.run(Arrays.asList(
-                                "winget", "install", "--id", "yt-dlp.yt-dlp", "-e",
-                                "--silent", "--disable-interactivity",
-                                "--accept-package-agreements", "--accept-source-agreements"), 300);
-                        String installOutput = cleanCommandOutput(joinOutput(wingetInstall));
-                        log.append("install exitCode: ").append(wingetInstall.getExitCode()).append(System.lineSeparator());
-                        if (wingetInstall.getExitCode() == 0 || isAlreadyInstalledMessage(installOutput)) {
-                            syncToolBinary(ytDlpCommand, log);
-                        } else {
-                            log.append("yt-dlp winget 安装/修复失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
-                        }
-                        if (!installOutput.trim().isEmpty()) {
-                            wingetOutput = wingetOutput + System.lineSeparator() + installOutput;
-                        }
-                    } else {
-                        log.append("yt-dlp winget 更新失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
-                    }
-                } else {
-                    syncToolBinary(ytDlpCommand, log);
-                }
-                if (!wingetOutput.trim().isEmpty()) {
-                    log.append(wingetOutput.trim()).append(System.lineSeparator());
-                }
-            } else {
-                log.append("未检测到 winget，无法降级更新。请稍后重试或手动执行 'yt-dlp -U'。").append(System.lineSeparator());
+            // 如果版本未变化，继续尝试 winget 确保更新
+            if (afterVersion != null && afterVersion.equals(beforeVersion)) {
+                log.append("自更新未检测到版本变化，尝试通过 winget 继续更新...").append(System.lineSeparator());
+                tryWingetUpdateYtDlp(log, beforeVersion);
             }
         } else {
-            log.append("exitCode: ").append(first.getExitCode()).append(System.lineSeparator());
-            log.append("yt-dlp 更新失败，请稍后重试或手动执行 'yt-dlp -U'。").append(System.lineSeparator());
+            // 第一步失败，进入 winget 降级策略
+            if (isRateLimitMessage(output)) {
+                log.append("yt-dlp 自动更新遇到 GitHub API 限流 (HTTP 403)，尝试通过 winget 降级更新...").append(System.lineSeparator());
+            } else if (isUpdateFailedMessage(output)) {
+                log.append("yt-dlp 自更新失败，尝试通过 winget 降级更新...").append(System.lineSeparator());
+            } else {
+                log.append("yt-dlp -U 退出码: ").append(first.getExitCode()).append("，尝试通过 winget 降级更新...").append(System.lineSeparator());
+            }
             if (!output.trim().isEmpty()) {
                 log.append(output.trim()).append(System.lineSeparator());
             }
+            tryWingetUpdateYtDlp(log, beforeVersion);
         }
+
+        // 第三步：如果版本仍未变化，尝试从 GitHub 直接下载最新版
+        String afterAll = getCurrentVersion(ytDlpCommand);
+        if (beforeVersion != null && afterAll != null && beforeVersion.equals(afterAll)) {
+            log.append("尝试从 GitHub 直接下载最新版 yt-dlp...").append(System.lineSeparator());
+            tryDirectDownloadYtDlp(log);
+            String afterDirect = getCurrentVersion(ytDlpCommand);
+            if (afterDirect != null && !afterDirect.equals(beforeVersion)) {
+                log.append("GitHub 直链下载成功，版本: ").append(afterDirect).append(System.lineSeparator());
+                syncToolBinary(ytDlpCommand, log);
+            } else {
+                log.append("GitHub 直链下载后版本: ").append(afterDirect == null ? "未知" : afterDirect)
+                   .append("，请手动下载 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe 并替换到 ").append(ytDlpCommand).append(System.lineSeparator());
+            }
+        }
+
         log.append(System.lineSeparator());
+    }
+
+    private void tryWingetUpdateYtDlp(StringBuilder log, String beforeVersion) {
+        CommandService.CommandResult wingetCheck = commandService.run(Arrays.asList("winget", "--version"), 10);
+        if (wingetCheck.getExitCode() != 0) {
+            log.append("未检测到 winget，无法降级更新。请稍后重试或手动执行 'yt-dlp -U'。").append(System.lineSeparator());
+            return;
+        }
+
+        // 尝试 winget upgrade
+        CommandService.CommandResult wingetUpdate = commandService.run(Arrays.asList(
+                "winget", "upgrade", "--id", "yt-dlp.yt-dlp", "-e",
+                "--silent", "--disable-interactivity",
+                "--accept-package-agreements", "--accept-source-agreements"), 300);
+        String wingetOutput = cleanCommandOutput(joinOutput(wingetUpdate));
+        boolean noUpgrade = isNoUpgradeMessage(wingetOutput);
+
+        if (noUpgrade) {
+            log.append("winget 未发现可升级版本，尝试 winget install --force 强制重装...").append(System.lineSeparator());
+            // winget 说没有升级，但版本可能过旧，尝试强制重装
+            CommandService.CommandResult forceInstall = commandService.run(Arrays.asList(
+                    "winget", "install", "--id", "yt-dlp.yt-dlp", "-e",
+                    "--force",
+                    "--silent", "--disable-interactivity",
+                    "--accept-package-agreements", "--accept-source-agreements"), 300);
+            String forceOutput = cleanCommandOutput(joinOutput(forceInstall));
+            log.append("force install exitCode: ").append(forceInstall.getExitCode()).append(System.lineSeparator());
+            if (forceInstall.getExitCode() == 0 || isAlreadyInstalledMessage(forceOutput)) {
+                syncToolBinary(ytDlpCommand, log);
+            } else {
+                log.append("winget 强制重装失败").append(System.lineSeparator());
+            }
+            if (!forceOutput.trim().isEmpty()) {
+                log.append(forceOutput.trim()).append(System.lineSeparator());
+            }
+        } else if (wingetUpdate.getExitCode() == 0) {
+            log.append("winget upgrade 成功").append(System.lineSeparator());
+            syncToolBinary(ytDlpCommand, log);
+            if (!wingetOutput.trim().isEmpty()) {
+                log.append(wingetOutput.trim()).append(System.lineSeparator());
+            }
+        } else {
+            // winget upgrade 失败
+            boolean notInstalled = isPackageNotInstalledMessage(wingetOutput);
+            if (notInstalled) {
+                log.append("winget 未发现已安装的 yt-dlp，尝试通过 winget install 安装...").append(System.lineSeparator());
+            } else {
+                log.append("winget upgrade 失败，尝试 winget install --force...").append(System.lineSeparator());
+            }
+            if (!wingetOutput.trim().isEmpty()) {
+                log.append(wingetOutput.trim()).append(System.lineSeparator());
+            }
+            CommandService.CommandResult wingetInstall = commandService.run(Arrays.asList(
+                    "winget", "install", "--id", "yt-dlp.yt-dlp", "-e",
+                    "--force",
+                    "--silent", "--disable-interactivity",
+                    "--accept-package-agreements", "--accept-source-agreements"), 300);
+            String installOutput = cleanCommandOutput(joinOutput(wingetInstall));
+            log.append("install exitCode: ").append(wingetInstall.getExitCode()).append(System.lineSeparator());
+            if (wingetInstall.getExitCode() == 0 || isAlreadyInstalledMessage(installOutput)) {
+                syncToolBinary(ytDlpCommand, log);
+            } else {
+                log.append("yt-dlp winget 安装/修复失败，请手动执行 'yt-dlp -U' 或通过 winget 更新。").append(System.lineSeparator());
+            }
+            if (!installOutput.trim().isEmpty()) {
+                log.append(installOutput.trim()).append(System.lineSeparator());
+            }
+        }
+
+        // 最终版本检查
+        String afterVersion = getCurrentVersion(ytDlpCommand);
+        if (afterVersion != null) {
+            if (!afterVersion.equals(beforeVersion)) {
+                log.append("最终版本: ").append(afterVersion).append(" (更新成功)").append(System.lineSeparator());
+            } else {
+                log.append("最终版本: ").append(afterVersion).append(" (未变化，可能已是最新或更新未生效)").append(System.lineSeparator());
+            }
+        }
+    }
+
+    private void tryDirectDownloadYtDlp(StringBuilder log) {
+        String targetPath = ytDlpCommand;
+        if (targetPath == null || targetPath.trim().isEmpty()) {
+            log.append("未配置 yt-dlp 路径，无法直接下载。").append(System.lineSeparator());
+            return;
+        }
+        try {
+            Path targetDir = Paths.get(targetPath).getParent();
+            if (targetDir != null && !Files.exists(targetDir)) {
+                Files.createDirectories(targetDir);
+            }
+        } catch (IOException e) {
+            log.append("创建目标目录失败: ").append(e.getMessage()).append(System.lineSeparator());
+        }
+
+        String url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+        log.append("下载地址: ").append(url).append(System.lineSeparator());
+        log.append("保存路径: ").append(targetPath).append(System.lineSeparator());
+
+        // 优先使用 curl.exe (Windows 10+ 自带)
+        CommandService.CommandResult curlResult = commandService.run(Arrays.asList(
+                "curl.exe", "-L", "--connect-timeout", "30", "--max-time", "120",
+                "-o", targetPath, url), 180);
+        if (curlResult.getExitCode() == 0) {
+            log.append("curl 下载成功").append(System.lineSeparator());
+            return;
+        }
+
+        log.append("curl 下载失败 (exitCode: ").append(curlResult.getExitCode()).append(")，尝试 PowerShell Invoke-WebRequest...").append(System.lineSeparator());
+        String curlError = cleanCommandOutput(joinOutput(curlResult));
+        if (!curlError.trim().isEmpty()) {
+            log.append(curlError.trim()).append(System.lineSeparator());
+        }
+
+        // 兜底：PowerShell Invoke-WebRequest
+        String psCommand = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+                + "Invoke-WebRequest -UseBasicParsing -Uri '" + url + "' -OutFile '" + targetPath + "'";
+        CommandService.CommandResult psResult = commandService.run(Arrays.asList(
+                "powershell.exe", "-Command", psCommand),
+                180);
+        if (psResult.getExitCode() == 0) {
+            log.append("PowerShell 下载成功").append(System.lineSeparator());
+        } else {
+            log.append("PowerShell 下载失败 (exitCode: ").append(psResult.getExitCode()).append(")").append(System.lineSeparator());
+            String psError = cleanCommandOutput(joinOutput(psResult));
+            if (!psError.trim().isEmpty()) {
+                log.append(psError.trim()).append(System.lineSeparator());
+            }
+        }
+    }
+
+    private String getCurrentVersion(String command) {
+        if (command == null || command.trim().isEmpty()) {
+            return null;
+        }
+        CommandService.CommandResult result = commandService.run(Arrays.asList(command, "--version"), 10);
+        if (result.getExitCode() != 0 || result.getOutput() == null) {
+            return null;
+        }
+        String[] lines = result.getOutput().split("\\r?\\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty()) {
+                return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private boolean isUpdateFailedMessage(String output) {
+        if (output == null) {
+            return false;
+        }
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("unable to obtain") ||
+                normalized.contains("update failed") ||
+                normalized.contains("could not find") ||
+                normalized.contains("network is unreachable") ||
+                normalized.contains("connection timed out");
     }
 
     private void updateDeno(StringBuilder log) {
@@ -367,10 +571,14 @@ public class SystemService {
         String normalized = output.toLowerCase(Locale.ROOT);
         return normalized.contains("no available upgrade") ||
                 normalized.contains("no newer package") ||
+                normalized.contains("no applicable update") ||
+                normalized.contains("no available packages") ||
                 output.contains("找不到可用的升级") ||
                 output.contains("没有可用的升级") ||
                 output.contains("没有可用的更新") ||
-                output.contains("没有可用的较新的包版本");
+                output.contains("没有可用的较新的包版本") ||
+                output.contains("已是最新") ||
+                output.contains("已是最新版本");
     }
 
     private boolean isPackageNotInstalledMessage(String output) {

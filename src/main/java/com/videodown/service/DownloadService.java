@@ -55,6 +55,7 @@ public class DownloadService {
     private final Map<String, Long> lastProgressWriteAt = new ConcurrentHashMap<String, Long>();
     private final Map<String, Double> lastProgressValue = new ConcurrentHashMap<String, Double>();
     private final Map<String, Integer> detectedHeights = new ConcurrentHashMap<String, Integer>();
+    private final Map<String, Integer> detectedWidths = new ConcurrentHashMap<String, Integer>();
     private final Map<String, Path> activeVideoDirs = new ConcurrentHashMap<String, Path>();
     private final Object schedulerLock = new Object();
     private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%.*?(?: at\\s+(.+?))?(?: ETA\\s+([^\\s]+))?$");
@@ -184,7 +185,7 @@ public class DownloadService {
         return response;
     }
 
-    public DownloadTask cancel(String id) {
+    public DownloadTask pause(String id) {
         DownloadTask task = repository.findTask(id);
         if (task == null) {
             throw new IllegalArgumentException("任务不存在");
@@ -199,16 +200,29 @@ public class DownloadService {
             task = latestTask;
         }
         if ("queued".equals(task.getStatus()) || "running".equals(task.getStatus())) {
-            boolean wasRunning = "running".equals(task.getStatus()) || process != null;
-            task.setStatus("canceled");
-            task.setFinishedAt(Instant.now());
-            appendLog(task, "用户取消任务");
+            task.setStatus("paused");
+            appendLog(task, "用户暂停任务（保留已下载进度，可继续）");
             repository.updateTask(task);
-            if (wasRunning) {
-                cleanupRunningArtifacts(task);
-            }
             emit(task);
         }
+        return task;
+    }
+
+    public DownloadTask resume(String id) {
+        DownloadTask task = repository.findTask(id);
+        if (task == null) {
+            throw new IllegalArgumentException("任务不存在");
+        }
+        if (!"paused".equals(task.getStatus())) {
+            throw new IllegalArgumentException("只有已暂停的任务才能继续");
+        }
+        task.setStatus("queued");
+        task.setFinishedAt(null);
+        appendLog(task, "用户恢复任务，等待调度");
+        repository.updateTask(task);
+        pending.add(task.getId());
+        emit(task);
+        schedule();
         return task;
     }
 
@@ -239,7 +253,9 @@ public class DownloadService {
         if (task == null) {
             throw new IllegalArgumentException("任务不存在");
         }
-        if ("running".equals(task.getStatus()) || processes.containsKey(id)) {
+        String status = task.getStatus();
+        boolean needsProcessKill = "running".equals(status) || processes.containsKey(id);
+        if (needsProcessKill) {
             stopProcess(id);
             DownloadTask latestTask = repository.findTask(id);
             if (latestTask != null) {
@@ -251,6 +267,9 @@ public class DownloadService {
             repository.updateTask(task);
             cleanupRunningArtifacts(task);
             emit(task);
+        } else if ("paused".equals(status)) {
+            // 暂停状态的任务删除时，清理已下载的 .part 等临时文件
+            cleanupRunningArtifacts(task);
         }
         pending.remove(id);
         if (deleteFile && hasOutputReference(task)) {
@@ -349,7 +368,7 @@ public class DownloadService {
             int exitCode = process.waitFor();
             processes.remove(task.getId());
             DownloadTask latest = repository.findTask(task.getId());
-            if (latest == null || "canceled".equals(latest.getStatus())) {
+            if (latest == null || "canceled".equals(latest.getStatus()) || "paused".equals(latest.getStatus())) {
                 return;
             }
             if (exitCode == 0) {
@@ -380,6 +399,7 @@ public class DownloadService {
             lastProgressWriteAt.remove(task.getId());
             lastProgressValue.remove(task.getId());
             detectedHeights.remove(task.getId());
+            detectedWidths.remove(task.getId());
             activeVideoDirs.remove(task.getId());
         }
     }
@@ -393,6 +413,16 @@ public class DownloadService {
         command.add("--progress");
         command.add("--no-color");
         command.add("--windows-filenames");
+        // 重试与限流缓解参数
+        command.add("--retries");
+        command.add("5");
+        command.add("--fragment-retries");
+        command.add("5");
+        command.add("--extractor-retries");
+        command.add("3");
+        command.add("--sleep-requests");
+        command.add("1.5");
+        addCookieArgs(command);
         // 明确禁止覆盖已有文件；同名文件将由 outputTemplate 的任务随机后缀 + yt-dlp 自动序号区分
         command.add("--no-overwrites");
         command.add("--merge-output-format");
@@ -403,6 +433,8 @@ public class DownloadService {
         command.add("after_move:FILE:%(filepath)s");
         command.add("--print");
         command.add("after_move:HEIGHT:%(height)s");
+        command.add("--print");
+        command.add("after_move:WIDTH:%(width)s");
         command.add("--write-thumbnail");
         command.add("--convert-thumbnails");
         command.add("jpg");
@@ -479,8 +511,22 @@ public class DownloadService {
         if (request == null || request.getUrl() == null || request.getUrl().trim().isEmpty()) {
             return items;
         }
-        CommandService.CommandResult result = commandService.run(Arrays.asList(ytDlpCommand, "--js-runtimes", systemService.resolveJsRuntimeArg(),
-                "-J", "--flat-playlist", "--yes-playlist", request.getUrl().trim()), 90);
+        List<String> expandCmd = new ArrayList<String>();
+        expandCmd.add(ytDlpCommand);
+        expandCmd.add("--js-runtimes");
+        expandCmd.add(systemService.resolveJsRuntimeArg());
+        expandCmd.add("-J");
+        expandCmd.add("--flat-playlist");
+        expandCmd.add("--yes-playlist");
+        expandCmd.add("--retries");
+        expandCmd.add("3");
+        expandCmd.add("--extractor-retries");
+        expandCmd.add("3");
+        expandCmd.add("--sleep-requests");
+        expandCmd.add("1.5");
+        addCookieArgs(expandCmd);
+        expandCmd.add(request.getUrl().trim());
+        CommandService.CommandResult result = commandService.run(expandCmd, 120);
         if (result.getExitCode() != 0) {
             return items;
         }
@@ -693,6 +739,11 @@ public class DownloadService {
             if (height != null) {
                 detectedHeights.put(task.getId(), height);
             }
+        } else if (line.startsWith("WIDTH:")) {
+            Integer width = parseHeight(line.substring("WIDTH:".length()));
+            if (width != null) {
+                detectedWidths.put(task.getId(), width);
+            }
         } else if (line.contains("Destination:")) {
             latest.setOutputPath(line.substring(line.indexOf("Destination:") + "Destination:".length()).trim());
             changed = true;
@@ -793,6 +844,25 @@ public class DownloadService {
         if (task == null) {
             return;
         }
+        // 不覆盖已被用户暂停或取消的状态
+        String currentStatus = task.getStatus();
+        if ("paused".equals(currentStatus) || "canceled".equals(currentStatus)) {
+            appendLog(task, "进程异常: " + (message == null ? "未知错误" : message) + "（状态保持 " + currentStatus + "）");
+            repository.updateTask(task);
+            return;
+        }
+        // 再次从 DB 检查最新状态，防止并发覆盖
+        DownloadTask latest = repository.findTask(task.getId());
+        if (latest != null) {
+            String dbStatus = latest.getStatus();
+            if ("paused".equals(dbStatus) || "canceled".equals(dbStatus)) {
+                appendLog(latest, "进程异常: " + (message == null ? "未知错误" : message) + "（状态保持 " + dbStatus + "）");
+                repository.updateTask(latest);
+                emit(latest);
+                return;
+            }
+            task = latest;
+        }
         task.setStatus("failed");
         task.setErrorMessage(message == null ? "未知错误" : message);
         task.setFinishedAt(Instant.now());
@@ -830,6 +900,28 @@ public class DownloadService {
             if (list != null) {
                 list.remove(emitter);
             }
+        }
+    }
+
+    private void addCookieArgs(List<String> command) {
+        AppSettings settings = settingsService.getSettings();
+        String cookiesFile = settings.getCookiesFile();
+        if (cookiesFile != null && !cookiesFile.trim().isEmpty()) {
+            command.add("--cookies");
+            command.add(cookiesFile.trim());
+            return;
+        }
+        String cookiesFromBrowser = settings.getCookiesFromBrowser();
+        if (cookiesFromBrowser != null && !cookiesFromBrowser.trim().isEmpty()) {
+            command.add("--cookies-from-browser");
+            command.add(cookiesFromBrowser.trim());
+            return;
+        }
+        // 未手动配置时，自动检测系统中已安装的浏览器
+        String detected = systemService.autoDetectBrowser();
+        if (detected != null) {
+            command.add("--cookies-from-browser");
+            command.add(detected);
         }
     }
 
@@ -1156,20 +1248,40 @@ public class DownloadService {
 
     private String resolutionPrefix(DownloadTask task) {
         Integer height = detectedHeights.get(task.getId());
+        Integer width = detectedWidths.get(task.getId());
+
+        // 如果运行时没有捕获到宽高，尝试从用户选择的分辨率中解析高度
         if (height == null) {
             height = parseSelectedHeight(task.getSelectedResolution());
         }
         if (height == null || height.intValue() <= 0) {
             return null;
         }
-        int value = height.intValue();
-        if (value >= 4320) return "8K";
-        if (value >= 2160) return "4K";
-        if (value >= 1440) return "2K";
-        if (value >= 1080) return "1080P";
-        if (value >= 720) return "720P";
-        if (value >= 480) return "480P";
-        return value + "P";
+
+        int h = height.intValue();
+        int w = (width != null && width.intValue() > 0) ? width.intValue() : 0;
+
+        // 优先使用像素面积（width × height）进行分类，兼容横屏、竖屏及各种宽高比。
+        // 面积阈值取对应标准横屏分辨率面积的一半，这样横屏和竖屏都能正确归类。
+        if (w > 0) {
+            long pixels = (long) w * h;
+            if (pixels >= 16_588_800L) return "8K";   // >= 7680×4320 / 2
+            if (pixels >=  4_147_200L) return "4K";   // >= 3840×2160 / 2
+            if (pixels >=  1_843_200L) return "2K";   // >= 2560×1440 / 2
+            if (pixels >=  1_036_800L) return "1080P"; // >= 1920×1080 / 2
+            if (pixels >=    460_800L) return "720P";  // >= 1280×720  / 2
+            if (pixels >=    204_960L) return "480P";  // >= 854×480   / 2
+            return h + "P";
+        }
+
+        // 没有宽度信息时，退回到以长边（高度）为基准的传统判断
+        if (h >= 4320) return "8K";
+        if (h >= 2160) return "4K";
+        if (h >= 1440) return "2K";
+        if (h >= 1080) return "1080P";
+        if (h >= 720) return "720P";
+        if (h >= 480) return "480P";
+        return h + "P";
     }
 
     private Integer parseSelectedHeight(String resolution) {
@@ -1192,21 +1304,17 @@ public class DownloadService {
     }
 
     private void stopProcess(String id) {
-        Process process = processes.get(id);
+        Process process = processes.remove(id);
         if (process == null) {
             return;
         }
         try {
-            process.destroy();
-            if (!process.waitFor(1500L, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(3000L, TimeUnit.MILLISECONDS);
-            }
+            process.destroyForcibly();
+            process.waitFor(3000L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
         } catch (Exception ignored) {
-            process.destroyForcibly();
+            // 进程已终止
         }
     }
 

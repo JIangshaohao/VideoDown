@@ -76,9 +76,13 @@ public class AppRepository {
         insertSettingIfMissing("maxConcurrency", "0");
         insertSettingIfMissing("noPlaylist", "true");
         insertSettingIfMissing("downloadThumbnail", "false");
+        insertSettingIfMissing("cookiesFile", "");
+        insertSettingIfMissing("cookiesFromBrowser", "");
         jdbcTemplate.update("UPDATE download_tasks SET status = 'canceled', error_message = '服务重启，之前排队中的任务未自动恢复', finished_at = ? WHERE status = 'queued'",
                 Timestamp.from(Instant.now()));
         jdbcTemplate.update("UPDATE download_tasks SET status = 'failed', error_message = '服务重启，之前运行中的任务已停止', finished_at = ? WHERE status = 'running'",
+                Timestamp.from(Instant.now()));
+        jdbcTemplate.update("UPDATE download_tasks SET status = 'canceled', error_message = '服务重启，之前暂停的任务已取消', finished_at = ? WHERE status = 'paused'",
                 Timestamp.from(Instant.now()));
         jdbcTemplate.update("UPDATE conversion_tasks SET status = 'failed', error_message = '服务重启，之前运行中的转换任务已停止', finished_at = ? WHERE status = 'running'",
                 Timestamp.from(Instant.now()));
@@ -141,6 +145,8 @@ public class AppRepository {
         settings.setMaxConcurrency(parseInt(getSetting("maxConcurrency", "1"), 1));
         settings.setNoPlaylist(Boolean.parseBoolean(getSetting("noPlaylist", "true")));
         settings.setDownloadThumbnail(Boolean.parseBoolean(getSetting("downloadThumbnail", "false")));
+        settings.setCookiesFile(getSetting("cookiesFile", ""));
+        settings.setCookiesFromBrowser(getSetting("cookiesFromBrowser", ""));
         return settings;
     }
 
@@ -150,6 +156,8 @@ public class AppRepository {
         upsertSetting("maxConcurrency", Integer.toString(settings.getMaxConcurrency()));
         upsertSetting("noPlaylist", Boolean.toString(settings.isNoPlaylist()));
         upsertSetting("downloadThumbnail", Boolean.toString(settings.isDownloadThumbnail()));
+        upsertSetting("cookiesFile", settings.getCookiesFile() == null ? "" : settings.getCookiesFile());
+        upsertSetting("cookiesFromBrowser", settings.getCookiesFromBrowser() == null ? "" : settings.getCookiesFromBrowser());
     }
 
     private String getSetting(String key, String fallback) {
@@ -445,9 +453,10 @@ public class AppRepository {
             args.add("failed");
             args.add("canceled");
         } else {
-            sql.append("t.status IN (?, ?)");
+            sql.append("t.status IN (?, ?, ?)");
             args.add("queued");
             args.add("running");
+            args.add("paused");
         }
     }
 

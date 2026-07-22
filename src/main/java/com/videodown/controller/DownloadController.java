@@ -47,8 +47,13 @@ public class DownloadController {
     }
 
     @PostMapping("/{id}/cancel")
-    public DownloadTask cancel(@PathVariable String id) {
-        return downloadService.cancel(id);
+    public DownloadTask pause(@PathVariable String id) {
+        return downloadService.pause(id);
+    }
+
+    @PostMapping("/{id}/resume")
+    public DownloadTask resume(@PathVariable String id) {
+        return downloadService.resume(id);
     }
 
     @PostMapping("/{id}/retry")

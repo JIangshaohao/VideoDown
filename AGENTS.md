@@ -8,7 +8,8 @@
 - 先读现有代码再改动，保持当前架构和代码风格，不做无关重构。
 - 当前项目面向 Windows 本地运行，命令示例优先使用 PowerShell/Windows 路径。
 - 工作区可能存在用户未提交改动；不要回滚或格式化无关文件。
-- **禁止在项目中随意创建新的 `.md` 文件**（如 CHANGELOG.md、CONTRIBUTING.md、TODO.md 等）。项目的所有协作文档、约定、维护记录统一写在 `AGENTS.md` 中；面向用户的功能说明统一写在 `README.md` 中。除非用户明确要求创建新文档，否则一律复用这两个已有文件。
+- **禁止在项目中随意创建新的 `.md` 文件**（如 CHANGELOG.md、CONTRIBUTING.md、TODO.md 等）。项目的所有协作文档、约定、维护记录统一写在 `AGENTS.md` 中；面向用户的功能说明统一写在 `README.md` 中；开发踩坑记录统一写在 `memory.md` 中。除非用户明确要求创建新文档，否则一律复用这三个已有文件。
+- **每次开发或修改代码前，必须先读取 `memory.md`，了解历史踩坑记录，避免重复犯错。**
 - 修改代码后，如果产生了新的约定、限制、运行方式、数据库字段、重要设计取舍或已知坑点，顺手更新本文件的"维护记录"；如果涉及用户可见功能或需求语义，必须同步更新 `README.md` 的"功能约定与需求变更记录"。
 
 ## 项目概览
@@ -24,7 +25,7 @@ VideoDown 是一个本地运行的 Java 网页版视频下载与转换工具：
 主要能力：
 
 - 粘贴视频链接并用 yt-dlp 解析视频信息、平台、标题、清晰度、字幕等。
-- 创建下载任务，按平台目录保存，支持队列、取消、重试、删除、批量删除。
+- 创建下载任务，按平台目录保存，支持队列、暂停/继续（断点续传）、重试、删除、批量删除。
 - 通过 SSE 推送下载和转换任务进度。
 - 下载完成后记录视频库信息。
 - 本地视频转换，支持选择文件/文件夹、批量队列、缩略图和输出到 `downloads/converted`。
@@ -55,7 +56,7 @@ VideoDown 是一个本地运行的 Java 网页版视频下载与转换工具：
 - Model 类保持简单 POJO，字段私有，显式 getter/setter。
 - 使用构造器注入依赖；配置值使用 `@Value`。
 - 异常主要抛 `IllegalArgumentException`，由 `ApiExceptionHandler` 转成 JSON 错误响应。
-- 下载任务状态主要包括 `queued`、`running`、`completed`、`failed`、`canceled`；转换任务沿用同一套状态语义。
+- 下载任务状态主要包括 `queued`、`running`、`paused`、`completed`、`failed`、`canceled`；转换任务沿用同一套状态语义。`paused` 状态表示用户主动暂停，保留 `.part` 进度文件，支持断点续传恢复。
 - SSE 使用 `SseEmitter`，事件名为 `task`，任务完成/失败/取消后前端会关闭订阅并刷新列表。
 
 ## 数据库与迁移约定
@@ -76,7 +77,7 @@ VideoDown 是一个本地运行的 Java 网页版视频下载与转换工具：
 - `yt-dlp`、`ffmpeg`、`ffprobe` 都通过 `ProcessBuilder` 调用，不走 shell 字符串拼接。
 - 命令参数使用 `List<String>` 构建，避免手写转义问题。
 - 读取外部命令输出时使用 UTF-8。
-- 运行中的进程必须放入 `processes` map，取消、失败和应用关闭时要清理/销毁。
+- 运行中的进程必须放入 `processes` map，暂停、取消、失败和应用关闭时要清理/销毁。`stopProcess()` 使用 `destroyForcibly()` 确保进程被彻底终止，并从 `processes` map 中移除。
 - 长时间探测命令需要设置超时，避免 UI 卡在等待状态。
 - 输出日志会保存在任务字段里，并限制长度到约 40000 字符。
 - 外部工具默认路径集中在 `E:/WorkSoft/yt-dlp/` 目录，`application.yml` 中配置绝对路径。
@@ -154,3 +155,5 @@ java -jar target\videodown-0.1.0.jar --spring.profiles.active=mysql
 - 2026-06-29：在"回复与协作习惯"中新增约束：禁止在项目中随意创建新的 `.md` 文件，所有协作文档统一写在 `AGENTS.md`，面向用户的功能说明统一写在 `README.md`，除非用户明确要求否则一律复用这两个已有文件。
 - 2026-06-29：修复大量下载队列下的交互卡顿：前端只为 running 任务建立 SSE，queued 任务靠列表轮询刷新；批量选择只操作当前分页可见任务，分页大小扩展到 20/50/100/200/500 且后端上限为 500；queued/running 任务删除会先取消再删除，queued 任务可立即取消/删除，应用重启不再自动恢复旧 queued 任务而是标记为 canceled。粘贴链接弹窗解析完成后保留链接文本域，开始下载、取消、删除、一键更新依赖按钮增加 loading 状态。Deno 统一改为 `E:/WorkSoft/yt-dlp/deno.exe` 优先，启动和一键更新会尝试从旧目录或 PATH 迁移/同步，缺失时回退 `E:/WorkSoft/nvm/nodejs/node.exe`；yt-dlp/ffmpeg 的 winget upgrade 若发现未安装包，会继续尝试 winget install 后再同步到集中目录。
 - 2026-06-30：下载任务分页列表改为按 `created_at ASC` 正序展示，批量任务中最早入队/最先开始的任务显示在最上方。取消或删除 running 任务时，后端会等待 yt-dlp 进程退出后清理任务产物：独立视频文件夹在平台目录内整体删除，普通平台目录只删除当前输出名相关的文件、`.part` 和 `.ytdl` 临时文件。解析出具体 formats 后，前端清晰度下拉仍保留 `best` 作为默认项，确保播放列表展开下载默认使用最高画质。
+- 2026-07-01：分辨率前缀 `resolutionPrefix` 和清晰度标签 `formatLabel` 重构为基于像素面积（width × height）分类，解决竖屏视频（如 1080×1920）被错误标为 "2K" 的问题。面积阈值取标准横屏分辨率面积的一半，横屏竖屏均可正确归类。`FormatOption` 新增 `width` 字段；`VideoProbeService` 解析时提取 width 并传入 FormatOption；`DownloadService` 新增 `detectedWidths` 缓存，yt-dlp 命令增加 `--print after_move:WIDTH:%(width)s` 输出，下载完成后同时读取宽高进行分类。
+- 2026-07-22：修复后台进程未释放导致队列阻塞的问题：`stopProcess()` 改为直接 `destroyForcibly()` 并从 `processes` map 移除；`delete()` 增加对 `processes.containsKey(id)` 的检查，确保进程一定被终止。将“取消”功能重构为“暂停/继续”：新增 `paused` 状态，暂停时杀死进程但保留 `.part` 进度文件，继续时重新调度利用 yt-dlp 默认断点续传能力。后端新增 `pause()`/`resume()` 方法，前端按钮从“取消”改为“暂停”和“继续”。`AppRepository` 的 `in_progress` 状态分组和启动迁移均已同步支持 `paused`。引入 `memory.md` 作为踩坑记录文件，并将其加入 `.md` 文件白名单和强制阅读规则。

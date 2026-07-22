@@ -4,6 +4,7 @@ public class FormatOption {
     private String value;
     private String label;
     private String extension;
+    private Integer width;
     private Integer height;
     private Double fps;
     private Long fileSizeBytes;
@@ -11,10 +12,11 @@ public class FormatOption {
     public FormatOption() {
     }
 
-    public FormatOption(String value, String label, String extension, Integer height, Double fps, Long fileSizeBytes) {
+    public FormatOption(String value, String label, String extension, Integer width, Integer height, Double fps, Long fileSizeBytes) {
         this.value = value;
         this.label = label;
         this.extension = extension;
+        this.width = width;
         this.height = height;
         this.fps = fps;
         this.fileSizeBytes = fileSizeBytes;
@@ -42,6 +44,14 @@ public class FormatOption {
 
     public void setExtension(String extension) {
         this.extension = extension;
+    }
+
+    public Integer getWidth() {
+        return width;
+    }
+
+    public void setWidth(Integer width) {
+        this.width = width;
     }
 
     public Integer getHeight() {

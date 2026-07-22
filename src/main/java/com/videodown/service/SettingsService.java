@@ -47,6 +47,12 @@ public class SettingsService {
         }
         settings.setMaxConcurrencyLimit(limit);
         settings.setRecommendedConcurrency(recommended);
+        if (settings.getCookiesFile() == null) {
+            settings.setCookiesFile("");
+        }
+        if (settings.getCookiesFromBrowser() == null) {
+            settings.setCookiesFromBrowser("");
+        }
     }
 
     private int recommendedConcurrency(int limit) {

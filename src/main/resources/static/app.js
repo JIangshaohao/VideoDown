@@ -201,6 +201,8 @@ async function loadSettings() {
     renderConcurrencySelect(state.settings);
     document.getElementById('settingsConcurrency').value = String(state.settings.maxConcurrency || state.settings.recommendedConcurrency || 1);
     document.getElementById('settingsDownloadThumbnail').checked = !!state.settings.downloadThumbnail;
+    document.getElementById('settingsCookiesBrowser').value = state.settings.cookiesFromBrowser || '';
+    document.getElementById('settingsCookiesFile').value = state.settings.cookiesFile || '';
     await Promise.all([loadSaveInfo('global'), loadSaveInfo('download')]);
 }
 
@@ -210,7 +212,9 @@ async function saveSettings() {
         defaultResolution: document.getElementById('settingsResolution').value,
         maxConcurrency: Number(document.getElementById('settingsConcurrency').value || 1),
         noPlaylist: state.settings ? !!state.settings.noPlaylist : true,
-        downloadThumbnail: document.getElementById('settingsDownloadThumbnail').checked
+        downloadThumbnail: document.getElementById('settingsDownloadThumbnail').checked,
+        cookiesFromBrowser: document.getElementById('settingsCookiesBrowser').value,
+        cookiesFile: document.getElementById('settingsCookiesFile').value
     };
     try {
         state.settings = await api('/api/settings', {
@@ -338,8 +342,11 @@ function renderTasks() {
     list.querySelectorAll('[data-select-task]').forEach(input => {
         input.addEventListener('change', () => toggleTaskSelection(input.dataset.selectTask, input.checked));
     });
-    list.querySelectorAll('[data-cancel]').forEach(button => {
-        button.addEventListener('click', () => cancelTask(button.dataset.cancel));
+    list.querySelectorAll('[data-pause]').forEach(button => {
+        button.addEventListener('click', () => pauseTask(button.dataset.pause));
+    });
+    list.querySelectorAll('[data-resume]').forEach(button => {
+        button.addEventListener('click', () => resumeTask(button.dataset.resume));
     });
     list.querySelectorAll('[data-redownload]').forEach(button => {
         const task = state.tasks.find(item => item.id === button.dataset.redownload);
@@ -384,7 +391,8 @@ function renderPagination() {
 function taskHtml(task) {
     const percent = Math.max(0, Math.min(100, Number(task.progressPercent || 0)));
     const statusClass = `status-${task.status}`;
-    const canCancel = task.status === 'running' || task.status === 'queued';
+    const canPause = task.status === 'running' || task.status === 'queued';
+    const canResume = task.status === 'paused';
     const canDelete = true;
     const canRedownload = task.status === 'completed' || task.status === 'failed' || task.status === 'canceled';
     const canOpen = !!(task.outputPath || task.saveDir);
@@ -394,6 +402,7 @@ function taskHtml(task) {
     const busyAttrs = busy ? 'disabled aria-busy="true"' : '';
     const disabledSelect = busy ? 'disabled' : '';
     const active = task.id === state.selectedTaskId ? ' active' : '';
+    const showProgress = task.status === 'running' || task.status === 'queued' || task.status === 'paused';
     return `
         <article class="task${active}" data-task-id="${escapeAttr(task.id)}">
             ${taskThumbHtml(task)}
@@ -405,18 +414,20 @@ function taskHtml(task) {
                     </label>
                     <span class="${statusClass}">${statusText(task.status)}</span>
                 </div>
-                ${(task.status === 'running' || task.status === 'queued') ? `<div class="progress"><div style="width:${percent}%"></div></div>` : ''}
+                ${showProgress ? `<div class="progress"><div style="width:${percent}%"></div></div>` : ''}
                 <div class="task-meta">
                     <span class="badge">${escapeHtml(task.platform || 'Other')}</span>
                     <span>${escapeHtml(formatResolutionDisplay(task.selectedResolution || 'best'))}</span>
-                    ${(task.status === 'running' || task.status === 'queued') ? `<span>${percent.toFixed(1)}%</span><span>${escapeHtml(task.speed || '-')}</span><span>ETA ${escapeHtml(task.eta || '-')}</span>` : ''}
+                    ${showProgress ? `<span>${percent.toFixed(1)}%</span>` : ''}
+                    ${(task.status === 'running') ? `<span>${escapeHtml(task.speed || '-')}</span><span>ETA ${escapeHtml(task.eta || '-')}</span>` : ''}
                     ${fileText ? `<span>${escapeHtml(fileText)}</span>` : ''}
                     <span class="path-text">${escapeHtml(task.outputPath || task.saveDir || '')}</span>
                 </div>
                 ${task.errorMessage ? `<div class="task-message status-failed">${escapeHtml(task.errorMessage)}</div>` : ''}
                 <div class="task-actions">
                     ${busy ? `<button disabled><span class="button-spinner small"></span>处理中</button>` : ''}
-                    ${canCancel && !busy ? `<button data-cancel="${task.id}" ${busyAttrs}>取消</button>` : ''}
+                    ${canPause && !busy ? `<button data-pause="${task.id}" ${busyAttrs}>暂停</button>` : ''}
+                    ${canResume && !busy ? `<button data-resume="${task.id}" ${busyAttrs}>继续</button>` : ''}
                     ${canRedownload && !busy ? `<button data-redownload="${task.id}" ${busyAttrs}>再次下载</button>` : ''}
                     ${canOpen && !busy ? `<button class="icon-action" data-open-location="${task.id}" title="打开所在文件夹" ${busyAttrs}>📁</button>` : ''}
                     ${canDelete && !busy ? `<button data-delete="${task.id}" ${busyAttrs}>删除</button>` : ''}
@@ -589,7 +600,7 @@ function subscribeTask(id) {
 function taskBelongsToActiveStatus(task) {
     if (state.activeStatus === 'completed') return task.status === 'completed';
     if (state.activeStatus === 'failed') return task.status === 'failed' || task.status === 'canceled';
-    return task.status === 'queued' || task.status === 'running';
+    return task.status === 'queued' || task.status === 'running' || task.status === 'paused';
 }
 
 function normalizeTaskProgress(task) {
@@ -815,12 +826,24 @@ function downloadOptions() {
     };
 }
 
-async function cancelTask(id) {
+async function pauseTask(id) {
     if (state.taskActionIds.has(id)) return;
     state.taskActionIds.add(id);
     renderTasks();
     try {
         await api(`/api/downloads/${id}/cancel`, {method: 'POST'});
+    } finally {
+        state.taskActionIds.delete(id);
+        await loadTasks();
+    }
+}
+
+async function resumeTask(id) {
+    if (state.taskActionIds.has(id)) return;
+    state.taskActionIds.add(id);
+    renderTasks();
+    try {
+        await api(`/api/downloads/${id}/resume`, {method: 'POST'});
     } finally {
         state.taskActionIds.delete(id);
         await loadTasks();
@@ -857,8 +880,8 @@ function openDeleteModal(task) {
     state.deleteTargets = [task];
     document.getElementById('deleteFileCheck').checked = false;
     document.getElementById('deleteTitle').textContent = task.title || task.fileName || task.url;
-    document.getElementById('deletePath').textContent = task.status === 'running'
-        ? '运行中的任务会先取消，并自动清理已下载的临时文件。'
+    document.getElementById('deletePath').textContent = (task.status === 'running' || task.status === 'paused')
+        ? '运行中或暂停的任务会先取消，并自动清理已下载的临时文件。'
         : (task.outputPath || '');
     openModal('deleteModal');
 }
@@ -1139,10 +1162,10 @@ function openBulkDeleteModal() {
     state.deleteTargets = targets;
     document.getElementById('deleteFileCheck').checked = false;
     document.getElementById('deleteTitle').textContent = `将删除 ${targets.length} 个任务`;
-    const runningCount = targets.filter(task => task.status === 'running' || task.status === 'queued').length;
+    const runningCount = targets.filter(task => task.status === 'running' || task.status === 'queued' || task.status === 'paused').length;
     document.getElementById('deletePath').textContent = targets.length === 1
         ? (targets[0].outputPath || '')
-        : (runningCount ? `包含 ${runningCount} 个进行中/排队任务，删除时会先取消；运行中任务会自动清理临时文件。` : '');
+        : (runningCount ? `包含 ${runningCount} 个进行中/排队/暂停任务，删除时会先取消；运行中任务会自动清理临时文件。` : '');
     openModal('deleteModal');
 }
 
@@ -1616,6 +1639,7 @@ function statusText(status) {
     const map = {
         queued: '排队中',
         running: '下载中',
+        paused: '已暂停',
         completed: '已完成',
         failed: '失败',
         canceled: '已取消'
